@@ -1,0 +1,35 @@
+[
+  {
+    "id": "DEMO-001",
+    "name": "室內成貓乾糧（示範）",
+    "brand": "示範品牌 A",
+    "category": "食品",
+    "subcategory": "乾糧",
+    "price": 850,
+    "spec": "2 kg",
+    "image": "",
+    "description": "示範資料，請替換為正式商品。"
+  },
+  {
+    "id": "DEMO-002",
+    "name": "雞肉主食罐（示範）",
+    "brand": "示範品牌 B",
+    "category": "食品",
+    "subcategory": "罐頭",
+    "price": 65,
+    "spec": "80 g",
+    "image": "",
+    "description": "示範資料"
+  },
+  {
+    "id": "DEMO-003",
+    "name": "豆腐貓砂（示範）",
+    "brand": "示範品牌 A",
+    "category": "用品",
+    "subcategory": "貓砂",
+    "price": 299,
+    "spec": "6 L",
+    "image": "",
+    "description": "示範資料"
+  }
+]
