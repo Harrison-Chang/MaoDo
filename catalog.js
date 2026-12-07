@@ -10,7 +10,7 @@ function render(){let q=$('search').value.trim().toLowerCase();let list=products
 function detail(p){$('detailBody').replaceChildren(photo(p),node('h2',p.name),node('p',money(p),'price'),...['品牌：'+p.brand,'分類：'+p.category+' / '+p.subcategory,'規格：'+p.spec,'編號：'+p.id,p.description].map(t=>node('p',t)));$('detail').showModal()}
 ['brand','subcategory','sort'].forEach(id=>$(id).onchange=render);$('category').onchange=()=>{subfilters();render()};$('search').oninput=render;$('reset').onclick=()=>{['brand','category','subcategory','search','sort'].forEach(id=>$(id).value='');subfilters();render()};$('close').onclick=()=>$('detail').close();
 
-const source="https://docs.google.com/spreadsheets/d/e/2PACX-1vRQuukdeBQiMlFhmiFY7oRQmW1maxgZjyUSOi9lvekkxhATPR82jHjYrjFKd14jGD6x30fqPH0uNrAE/pub?gid=0&single=true&output=csv";
+const source="https://docs.google.com/spreadsheets/d/e/2PACX-1vRsS2aYqvJI6mtE0hCYdm2D_smoGsvTLABzYKXD6iyeO67MRJUqJsnAuf-ok_BiFBqEeXU0DOHRDnc3/pub?gid=38237595&single=true&output=csv";
 function parseCSV(text){
  const rows=[];let row=[],field='',quoted=false;
  text=text.replace(/^\uFEFF/,'');
@@ -18,7 +18,7 @@ function parseCSV(text){
  if(quoted)throw Error('CSV 格式錯誤');if(field||row.length){row.push(field);rows.push(row)}return rows;
 }
 function fromCSV(text){const rows=parseCSV(text);const headers=(rows.shift()||[]).map(x=>x.trim());for(const h of ['商品名稱','品牌','大分類','上架狀態'])if(!headers.includes(h))throw Error('商品欄位設定不完整');
- return rows.map((r,i)=>{const get=(...keys)=>{for(const k of keys){const n=headers.indexOf(k);if(n>=0)return (r[n]||'').trim()}return ''};const price=get('售價','價格').replace(/,/g,'');return {id:get('商品編號')||'P-'+(i+1),name:get('商品名稱'),brand:get('品牌'),category:get('大分類'),subcategory:get('細項','子分類'),price:price&&Number.isFinite(Number(price))&&Number(price)>=0?Number(price):null,spec:get('規格'),image:get('圖片網址'),description:get('商品介紹'),status:get('上架狀態'),order:get('排序')===''?Infinity:Number(get('排序'))}}).filter(p=>p.status==='上架'&&p.name&&p.brand&&p.category).sort((a,b)=>a.order-b.order);
+ return rows.map((r,i)=>{const get=(...keys)=>{for(const k of keys){const n=headers.indexOf(k);if(n>=0)return (r[n]||'').trim()}return ''};const price=get('群組價格','售價','價格').replace(/,/g,'');return {id:get('商品編號')||'P-'+(i+1),name:get('商品名稱'),brand:get('品牌'),category:get('大分類'),subcategory:get('細項','子分類'),price:price&&Number.isFinite(Number(price))&&Number(price)>=0?Number(price):null,spec:get('規格'),image:get('圖片網址'),description:get('商品介紹'),status:get('上架狀態'),order:get('排序')===''?Infinity:Number(get('排序'))}}).filter(p=>p.status==='上架'&&p.name&&p.brand&&p.category).sort((a,b)=>a.order-b.order);
 }
 async function sync(){if(busy)return;busy=true;try{const r=await fetch(source+'&_='+Date.now(),{cache:'no-store',credentials:'omit'});if(!r.ok)throw Error('資料來源無法讀取');const next=fromCSV(await r.text());products=next;loaded=true;filters();render();$('syncStatus').textContent='資料更新：'+new Date().toLocaleTimeString('zh-TW')}catch(e){if(!loaded)$('count').textContent='商品資料暫時無法載入';$('syncStatus').textContent='同步失敗，稍後自動重試'+(loaded?'（目前顯示上次資料）':'')}finally{busy=false}}
 sync();setInterval(sync,60000);
