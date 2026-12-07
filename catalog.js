@@ -1,8 +1,8 @@
 const $=id=>document.getElementById(id);
-let products=[], loaded=false, busy=false, directory=null;
+let products=[], loaded=false, busy=false, directory=null, brandLogos=new Map();
 const brandSource="https://docs.google.com/spreadsheets/d/e/2PACX-1vRsS2aYqvJI6mtE0hCYdm2D_smoGsvTLABzYKXD6iyeO67MRJUqJsnAuf-ok_BiFBqEeXU0DOHRDnc3/pub?gid=1120580953&single=true&output=csv";
 function node(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e}
-function photo(p){let url;try{url=new URL(p.image,location.href)}catch{}if(p.image&&url&&['http:','https:'].includes(url.protocol)){const e=node('img',undefined,'photo');e.src=url.href;e.alt=p.name;e.loading='lazy';e.onerror=()=>e.replaceWith(node('div','無商品圖片','photo'));return e}return node('div','無商品圖片','photo')}
+function photo(p){const logo=brandLogos.get(p.brand)||brandLogos.get(p.brand.replace(/^狗-/,'') )||'';const candidates=[p.image,p.status==='上架'?logo:''].filter(Boolean);const placeholder=()=>node('div','無商品圖片','photo');const e=node('img',undefined,'photo');e.alt=p.name;e.loading='lazy';function next(){while(candidates.length){try{const u=new URL(candidates.shift(),location.href);if(['http:','https:'].includes(u.protocol)){e.src=u.href;return true}}catch{}}return false}e.onerror=()=>{if(!next())e.replaceWith(placeholder())};return next()?e:placeholder()}
 function options(id,values,ordered=false){const el=$(id),old=el.value;el.replaceChildren(new Option('全部',''));(ordered?[...new Set(values.filter(Boolean))]:[...new Set(values.filter(Boolean))].sort((a,b)=>a.localeCompare(b,'zh-Hant'))).forEach(v=>el.add(new Option(v,v)));if([...el.options].some(o=>o.value===old))el.value=old}
 function filters(){options('brand',directory??products.map(p=>p.brand),directory!==null);options('category',products.map(p=>p.category))}
 function money(p){return p.price===null?'價格未定':'NT$ '+p.price.toLocaleString('zh-TW')}
@@ -23,7 +23,7 @@ function fromCSV(text){const rows=parseCSV(text);const headers=(rows.shift()||[]
 let pendingSync=null;
 function sync(){if(pendingSync)return pendingSync;pendingSync=doSync().finally(()=>{pendingSync=null});return pendingSync}
 async function doSync(){busy=true;try{const r=await fetch(source+'&_='+Date.now(),{cache:'no-store',credentials:'omit'});if(!r.ok)throw Error('資料來源無法讀取');const next=fromCSV(await r.text());products=next;loaded=true;filters();render();drawCart();$('syncStatus').textContent='資料更新：'+new Date().toLocaleTimeString('zh-TW')}catch(e){const hadData=products.length>0;loaded=false;drawCart();if(!hadData)$('count').textContent='商品資料暫時無法載入';$('syncStatus').textContent='同步失敗，稍後自動重試'+(hadData?'（目前顯示上次資料）':'')}finally{busy=false}}
-async function syncBrands(){try{const r=await fetch(brandSource+'&_='+Date.now(),{cache:'no-store',credentials:'omit'});if(!r.ok)throw Error('brand fetch');const t=await r.text();if(/^\s*</.test(t))throw Error('not CSV');const names=parseCSV(t).map(row=>(row[0]||'').trim()).filter(n=>n&&!['品牌','品牌名稱','目錄'].includes(n));directory=names;filters();render()}catch(e){console.warn('品牌目錄同步失敗',e)}}
+async function syncBrands(){try{const r=await fetch(brandSource+'&_='+Date.now(),{cache:'no-store',credentials:'omit'});if(!r.ok)throw Error('brand fetch');const t=await r.text();if(/^\s*</.test(t))throw Error('not CSV');const rows=parseCSV(t);brandLogos=new Map(rows.map(row=>[(row[0]||'').trim(),(row[1]||'').trim()]));const names=rows.map(row=>(row[0]||'').trim()).filter(n=>n&&!['品牌','品牌名稱','目錄'].includes(n));directory=names;filters();render()}catch(e){console.warn('品牌目錄同步失敗',e)}}
 
 
 let cart=[];try{const saved=JSON.parse(localStorage.getItem('maodo-cart-v3')||'[]');if(Array.isArray(saved))cart=saved.filter(x=>x&&typeof x.key==='string'&&Number.isInteger(x.qty)&&x.qty>0&&x.qty<=999)}catch{}
