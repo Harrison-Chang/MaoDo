@@ -48,10 +48,12 @@ function installOrderCleanup(){
  let archive=book.getSheetByName('明細刪除備份');
  if(!archive){archive=book.insertSheet('明細刪除備份');archive.appendRow(['備份時間','訂單編號','商品編號','品牌','商品名稱','規格','數量','單價','小計']);archive.setFrozenRows(1)}
  SpreadsheetApp.flush();
- const handlers=['orderCleanupEdit','orderCleanupChange'];
+ const handlers=['orderCleanupEdit','orderCleanupChange','orderCleanupOpen','orderCleanupTimer'];
  ScriptApp.getProjectTriggers().filter(t=>handlers.includes(t.getHandlerFunction())).forEach(t=>ScriptApp.deleteTrigger(t));
  ScriptApp.newTrigger('orderCleanupEdit').forSpreadsheet(id).onEdit().create();
  ScriptApp.newTrigger('orderCleanupChange').forSpreadsheet(id).onChange().create();
+ ScriptApp.newTrigger('orderCleanupOpen').forSpreadsheet(id).onOpen().create();
+ ScriptApp.newTrigger('orderCleanupTimer').timeBased().everyMinutes(1).create();
  }finally{lock.releaseLock()}
  console.log('MaoDo cleanup triggers installed');
 }
@@ -60,7 +62,7 @@ function orderCleanupEdit(e){
  cleanupOrphanDetails_();
 }
 function orderCleanupChange(e){
- if(e&&e.changeType==='REMOVE_ROW')cleanupOrphanDetails_();
+ if(e&&['REMOVE_ROW','INSERT_ROW','OTHER'].includes(e.changeType))cleanupOrphanDetails_();
 }
 function cleanupOrphanDetails_(){
  const id=PropertiesService.getScriptProperties().getProperty('ORDER_SHEET_ID');
@@ -76,12 +78,36 @@ function cleanupOrphanDetails_(){
  const ids=new Set(heads.map(r=>String(r[1])));
  const rows=detail.getLastRow()>1?detail.getRange(2,1,detail.getLastRow()-1,8).getValues():[];
  const orphan=rows.map((r,i)=>({r,i:i+1})).filter(x=>valid(String(x.r[0]))&&!ids.has(String(x.r[0])));
- if(!orphan.length)return;
+ 
  const stamp=Utilities.formatDate(new Date(),'Asia/Taipei','yyyy/MM/dd HH:mm:ss');
  const row=v=>({values:v.map(x=>({userEnteredValue:typeof x==='number'?{numberValue:x}:{stringValue:String(x)}}))});
- const requests=[{appendCells:{sheetId:archive.getSheetId(),rows:orphan.map(x=>row([stamp,...x.r])),fields:'userEnteredValue'}}];
+ const requests=[];
+ if(orphan.length)requests.push({appendCells:{sheetId:archive.getSheetId(),rows:orphan.map(x=>row([stamp,...x.r])),fields:'userEnteredValue'}});
+ const existing=new Set(rows.map(r=>String(r[0])));
+ const archived=archive.getLastRow()>1?archive.getRange(2,1,archive.getLastRow()-1,9).getValues():[];
+ const latest=new Map();
+ archived.forEach(r=>{const no=String(r[1]);if(!ids.has(no)||existing.has(no))return;const key=String(r[0]);const prev=latest.get(no);if(!prev||prev.key!==key)latest.set(no,{key,lines:[r.slice(1)]});else prev.lines.push(r.slice(1));});
+ const restore=[];
+ for(const h of heads){const no=String(h[1]),batch=latest.get(no);if(!batch)continue;const qty=batch.lines.reduce((s,r)=>s+Number(r[5]),0),total=batch.lines.reduce((s,r)=>s+Number(r[7]),0);if(qty!==Number(h[4])||Math.abs(total-Number(h[5]))>0.005)continue;restore.push(...batch.lines);}
+ if(new Set(heads.filter(r=>valid(String(r[1]))).map(r=>String(r[1]))).size!==heads.filter(r=>valid(String(r[1]))).length)throw Error('Duplicate order numbers');
  // Delete contiguous blocks from bottom to top so surviving rows shift upward.
  for(let j=orphan.length-1;j>=0;){let end=orphan[j].i+1,start=orphan[j].i;j--;while(j>=0&&orphan[j].i===start-1){start=orphan[j].i;j--}requests.push({deleteDimension:{range:{sheetId:detail.getSheetId(),dimension:'ROWS',startIndex:start,endIndex:end}}})}
- Sheets.Spreadsheets.batchUpdate({requests},id);
+ if(restore.length){
+ requests.push({appendCells:{sheetId:detail.getSheetId(),rows:restore.map(row),fields:'userEnteredValue'}});
+ const end=rows.length-orphan.length+restore.length+1;
+ requests.push({sortRange:{range:{sheetId:detail.getSheetId(),startRowIndex:1,endRowIndex:end,startColumnIndex:0,endColumnIndex:8},sortSpecs:[{dimensionIndex:0,sortOrder:'ASCENDING'}]}});
+ }
+ if(requests.length)Sheets.Spreadsheets.batchUpdate({requests},id);
+ PropertiesService.getScriptProperties().setProperty('ORDER_SYNC_LAST',stamp);
  }finally{lock.releaseLock()}
+}
+
+function onOpen(){SpreadsheetApp.getUi().createMenu('MaoDo 訂單管理').addItem('立即同步訂單明細','syncOrdersNow').addItem('檢查訂單資料一致性','checkOrderConsistency').addItem('查看最後同步時間','showOrderSyncTime').addToUi()}
+function orderCleanupOpen(){cleanupOrphanDetails_()}
+function orderCleanupTimer(){cleanupOrphanDetails_()}
+function syncOrdersNow(){cleanupOrphanDetails_();SpreadsheetApp.getActiveSpreadsheet().toast('同步完成，請查看明細','MaoDo')}
+function showOrderSyncTime(){SpreadsheetApp.getUi().alert('最後成功核對：'+(PropertiesService.getScriptProperties().getProperty('ORDER_SYNC_LAST')||'尚未核對'))}
+function checkOrderConsistency(){
+ const lock=LockService.getScriptLock();lock.waitLock(20000);let msg;
+ try{const b=SpreadsheetApp.openById(PropertiesService.getScriptProperties().getProperty('ORDER_SHEET_ID')),h=b.getSheetByName('訂單總表'),d=b.getSheetByName('訂單明細');const hs=h.getLastRow()>1?h.getRange(2,1,h.getLastRow()-1,6).getValues():[],ds=d.getLastRow()>1?d.getRange(2,1,d.getLastRow()-1,8).getValues():[];const map=new Map();ds.forEach(r=>{const k=String(r[0]),v=map.get(k)||[0,0];v[0]+=Number(r[5]);v[1]+=Number(r[7]);map.set(k,v)});const issues=[];hs.filter(r=>r[1]).forEach(r=>{const k=String(r[1]),v=map.get(k);if(!v||v[0]!==Number(r[4])||Math.abs(v[1]-Number(r[5]))>0.005)issues.push(k);map.delete(k)});msg=issues.length||map.size?'需檢查：'+[...issues,...map.keys()].join('、'):'訂單件數與金額核對一致';}finally{lock.releaseLock()}SpreadsheetApp.getUi().alert(msg);
 }
