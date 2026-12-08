@@ -1,0 +1,35 @@
+// MaoDo V4.0 order service. Set Script Properties before deployment.
+function doGet(){return ContentService.createTextOutput(JSON.stringify({service:'MaoDo orders',version:4})).setMimeType(ContentService.MimeType.JSON)}
+function doPost(e){let result;try{result=createOrder_(JSON.parse(e.postData.contents));}catch(err){result={ok:false,message:err.publicMessage||'暫時無法送單，請保留購物車並重試。'};}return ContentService.createTextOutput(JSON.stringify(result)).setMimeType(ContentService.MimeType.JSON)}
+function reject_(message){const e=new Error(message);e.publicMessage=message;throw e}
+function createOrder_(p){
+ if(!p||typeof p.requestId!=='string'||!/^[a-f0-9-]{36}$/i.test(p.requestId)||!Array.isArray(p.items)||p.items.length<1||p.items.length>100)reject_('訂單格式不正確');
+ const nickname=typeof p.nickname==='string'?p.nickname.trim():'';
+ if(nickname.length>80)reject_('LINE 暱稱最多80字');
+ const items=p.items.map(x=>{if(!x||typeof x.key!=='string'||x.key.length>1000||!Number.isInteger(x.qty)||x.qty<1||x.qty>999||typeof x.price!=='number'||!Number.isFinite(x.price)||x.price<0)reject_('商品資料不正確');return {key:x.key,qty:x.qty,price:x.price}});
+ if(new Set(items.map(x=>x.key)).size!==items.length)reject_('商品重複');
+ const digest=Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,JSON.stringify([nickname,items])));
+ const props=PropertiesService.getScriptProperties(),orderId=props.getProperty('ORDER_SHEET_ID'),productId=props.getProperty('PRODUCT_SHEET_ID');
+ if(!orderId||!productId||orderId===productId)throw Error('Configuration');
+ const lock=LockService.getScriptLock();lock.waitLock(20000);
+ try{
+ const book=SpreadsheetApp.openById(orderId),head=book.getSheetByName('訂單總表'),detail=book.getSheetByName('訂單明細');
+ const previous=head.getLastRow()>1?head.getRange(2,1,head.getLastRow()-1,13).getValues():[];
+ const old=previous.find(r=>r[11]===p.requestId);
+ if(old){if(old[12]!==digest)reject_('送單識別碼已使用，請勿修改原請求');return {ok:true,orderNo:old[0],date:String(old[1]),count:old[4],total:old[5]}}
+ const now=new Date(),date=Utilities.formatDate(now,'Asia/Taipei','yyyy/MM/dd HH:mm:ss'),day=Utilities.formatDate(now,'Asia/Taipei','yyyyMMdd');
+ const recent=previous.filter(r=>String(r[0]).startsWith('MD'+day+'-')).length;if(recent>=300)reject_('今日網路接單已達上限，請聯繫官方 LINE');
+ const rows=SpreadsheetApp.openById(productId).getSheetByName('網站同步').getDataRange().getDisplayValues(),headers=rows.shift();
+ const ix={};['商品編號','品牌','商品名稱','規格','上架狀態','群組價格'].forEach(k=>{ix[k]=headers.indexOf(k);if(ix[k]<0)throw Error('Missing column')});
+ const map=new Map();rows.forEach(r=>{const key=JSON.stringify(['品牌','商品名稱','規格'].map(k=>String(r[ix[k]]||'').trim()));if(!map.has(key))map.set(key,[]);map.get(key).push(r)});
+ let total=0,count=0;const lines=items.map(x=>{const matches=map.get(x.key)||[];if(matches.length!==1)reject_('商品資料已變更，請重新確認購物車');const r=matches[0],get=k=>String(r[ix[k]]||'').trim(),raw=get('群組價格').replace(/,/g,''),price=Number(raw);if(get('上架狀態')!=='上架'||!raw||!Number.isFinite(price)||price<0||price!==x.price)reject_('商品價格或庫存狀態已變更，請重新確認購物車');const sub=Math.round(price*x.qty*100)/100;total+=sub;count+=x.qty;return [get('商品編號'),get('品牌'),get('商品名稱'),get('規格'),x.qty,price,sub]});
+ total=Math.round(total*100)/100;
+ const prefix='MD'+day+'-',max=previous.reduce((n,r)=>String(r[0]).startsWith(prefix)?Math.max(n,Number(String(r[0]).slice(prefix.length))||0):n,0);
+ const seq=Math.max(max,Number(props.getProperty('SEQ_'+day))||0)+1;props.setProperty('SEQ_'+day,String(seq));const no=prefix+String(seq).padStart(4,'0');
+ const row=v=>({values:v.map(x=>({userEnteredValue:typeof x==='number'?{numberValue:x}:{stringValue:String(x)}}))});
+ // Atomic append across both tabs, using the advanced Google Sheets service.
+ Sheets.Spreadsheets.batchUpdate({requests:[{appendCells:{sheetId:head.getSheetId(),rows:[row([no,date,nickname,lines.length,count,total,'待確認','','','','',p.requestId,digest])],fields:'userEnteredValue'}},{appendCells:{sheetId:detail.getSheetId(),rows:lines.map(x=>row([no,...x])),fields:'userEnteredValue'}}]},orderId);
+ return {ok:true,orderNo:no,date,count,total};
+ }finally{lock.releaseLock()}
+}
+function checkSetup(){const p=PropertiesService.getScriptProperties();const a=SpreadsheetApp.openById(p.getProperty('ORDER_SHEET_ID'));const b=SpreadsheetApp.openById(p.getProperty('PRODUCT_SHEET_ID'));if(!a.getSheetByName('訂單總表')||!a.getSheetByName('訂單明細')||!b.getSheetByName('網站同步'))throw Error('Missing tabs');Sheets.Spreadsheets.get(a.getId(),{fields:'spreadsheetId'});console.log('MaoDo setup OK')}
