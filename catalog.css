@@ -45,3 +45,6 @@ main{grid-template-columns:minmax(0,1fr)}main>section{min-width:0}.siteBar #filt
 
 /* V4.4.6 cart feedback anchored below sticky navigation */
 .siteBar #cartToast{position:absolute;top:calc(100% + 8px);bottom:auto;right:max(16px,5vw);max-width:min(420px,calc(100vw - 32px));width:max-content;overflow-wrap:anywhere;pointer-events:none;font-size:14px;line-height:1.5;background:#795044;color:#fff;z-index:31}@media(max-width:700px){.siteBar #cartToast{right:12px;max-width:calc(100vw - 24px);font-size:13px}}
+
+/* V460 catalog heading */
+.catalogHeading{margin:0 0 16px;padding:4px 0 12px;border-bottom:1px solid var(--edge,#ead9c7)}.catalogHeading h2{margin:0;color:var(--ink,#513b32);font-size:clamp(21px,3vw,29px);line-height:1.35;overflow-wrap:anywhere}.catalogHeading p{margin:6px 0 0;color:var(--cocoa,#795044);font-size:14px;overflow-wrap:anywhere}.catalogHeading p[hidden]{display:none}@media(max-width:700px){.catalogHeading{margin-bottom:10px;padding-bottom:10px}}
