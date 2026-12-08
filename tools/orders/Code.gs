@@ -37,3 +37,51 @@ function createOrder_(p){
  }finally{lock.releaseLock()}
 }
 function checkSetup(){const p=PropertiesService.getScriptProperties();const a=SpreadsheetApp.openById(p.getProperty('ORDER_SHEET_ID'));const b=SpreadsheetApp.openById(p.getProperty('PRODUCT_SHEET_ID'));if(!a.getSheetByName('訂單總表')||!a.getSheetByName('訂單明細')||!b.getSheetByName('網站同步'))throw Error('Missing tabs');Sheets.Spreadsheets.get(a.getId(),{fields:'spreadsheetId'});console.log('MaoDo setup OK')}
+
+
+ // V4.1: archive orphan detail rows before removing them, under the order lock.
+function installOrderCleanup(){
+ const id=PropertiesService.getScriptProperties().getProperty('ORDER_SHEET_ID');
+ const book=SpreadsheetApp.openById(id);
+ const lock=LockService.getScriptLock();lock.waitLock(20000);
+ try{
+ let archive=book.getSheetByName('明細刪除備份');
+ if(!archive){archive=book.insertSheet('明細刪除備份');archive.appendRow(['備份時間','訂單編號','商品編號','品牌','商品名稱','規格','數量','單價','小計']);archive.setFrozenRows(1)}
+ SpreadsheetApp.flush();
+ const handlers=['orderCleanupEdit','orderCleanupChange'];
+ ScriptApp.getProjectTriggers().filter(t=>handlers.includes(t.getHandlerFunction())).forEach(t=>ScriptApp.deleteTrigger(t));
+ ScriptApp.newTrigger('orderCleanupEdit').forSpreadsheet(id).onEdit().create();
+ ScriptApp.newTrigger('orderCleanupChange').forSpreadsheet(id).onChange().create();
+ }finally{lock.releaseLock()}
+ console.log('MaoDo cleanup triggers installed');
+}
+function orderCleanupEdit(e){
+ if(!e||!e.range||e.range.getSheet().getName()!=='訂單總表'||e.range.getColumn()>2||e.range.getLastColumn()<2||e.range.getLastRow()<2)return;
+ cleanupOrphanDetails_();
+}
+function orderCleanupChange(e){
+ if(e&&e.changeType==='REMOVE_ROW')cleanupOrphanDetails_();
+}
+function cleanupOrphanDetails_(){
+ const id=PropertiesService.getScriptProperties().getProperty('ORDER_SHEET_ID');
+ const lock=LockService.getScriptLock();lock.waitLock(20000);
+ try{
+ const book=SpreadsheetApp.openById(id),head=book.getSheetByName('訂單總表'),detail=book.getSheetByName('訂單明細'),archive=book.getSheetByName('明細刪除備份');
+ if(!head||!detail||!archive)throw Error('Missing cleanup tabs');
+ if(head.getRange(1,1,1,12).getDisplayValues()[0].join('|')!=='訂單狀態|訂單編號|訂購日期時間|LINE暱稱|總件數|合計|運費|總金額|付款方式|備註|請求識別碼|請求摘要'||detail.getRange(1,1,1,8).getDisplayValues()[0].join('|')!=='訂單編號|商品編號|品牌|商品名稱|規格|數量|單價|小計'||archive.getRange(1,1,1,9).getDisplayValues()[0].join('|')!=='備份時間|訂單編號|商品編號|品牌|商品名稱|規格|數量|單價|小計')throw Error('Cleanup schema mismatch');
+ const valid=s=>/^MD\d{8}-\d+$/.test(s);
+ const heads=head.getLastRow()>1?head.getRange(2,1,head.getLastRow()-1,12).getValues():[];
+ // Do not treat a partially cleared or malformed order as a deletion.
+ if(heads.some(r=>r.some(v=>v!=='')&&!valid(String(r[1]))))throw Error('Incomplete order row; cleanup skipped');
+ const ids=new Set(heads.map(r=>String(r[1])));
+ const rows=detail.getLastRow()>1?detail.getRange(2,1,detail.getLastRow()-1,8).getValues():[];
+ const orphan=rows.map((r,i)=>({r,i:i+1})).filter(x=>valid(String(x.r[0]))&&!ids.has(String(x.r[0])));
+ if(!orphan.length)return;
+ const stamp=Utilities.formatDate(new Date(),'Asia/Taipei','yyyy/MM/dd HH:mm:ss');
+ const row=v=>({values:v.map(x=>({userEnteredValue:typeof x==='number'?{numberValue:x}:{stringValue:String(x)}}))});
+ const requests=[{appendCells:{sheetId:archive.getSheetId(),rows:orphan.map(x=>row([stamp,...x.r])),fields:'userEnteredValue'}}];
+ // Delete contiguous blocks from bottom to top so surviving rows shift upward.
+ for(let j=orphan.length-1;j>=0;){let end=orphan[j].i+1,start=orphan[j].i;j--;while(j>=0&&orphan[j].i===start-1){start=orphan[j].i;j--}requests.push({deleteDimension:{range:{sheetId:detail.getSheetId(),dimension:'ROWS',startIndex:start,endIndex:end}}})}
+ Sheets.Spreadsheets.batchUpdate({requests},id);
+ }finally{lock.releaseLock()}
+}
