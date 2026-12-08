@@ -48,3 +48,6 @@ main{grid-template-columns:minmax(0,1fr)}main>section{min-width:0}.siteBar #filt
 
 /* V460 catalog heading */
 .catalogHeading{margin:0 0 16px;padding:4px 0 12px;border-bottom:1px solid var(--edge,#ead9c7)}.catalogHeading h2{margin:0;color:var(--ink,#513b32);font-size:clamp(21px,3vw,29px);line-height:1.35;overflow-wrap:anywhere}.catalogHeading p{margin:6px 0 0;color:var(--cocoa,#795044);font-size:14px;overflow-wrap:anywhere}.catalogHeading p[hidden]{display:none}@media(max-width:700px){.catalogHeading{margin-bottom:10px;padding-bottom:10px}}
+
+/* V462 distinct selection states */
+.quantityDialog button.variantAvailable{position:relative;background:#f7e8da;color:#793e29;border:2px solid #b56a4b;padding-inline:32px}.quantityDialog button.variantAvailable:hover{background:#eed2bc}.quantityDialog button.variantAvailable[aria-pressed="true"],.quantityDialog button.variantAvailable[aria-pressed="true"]:hover{background:#873d29;color:#fff;border-color:#873d29;outline:2px solid #873d29!important;outline-offset:2px}.quantityDialog button.variantAvailable[aria-pressed="true"]::after{content:"✓";position:absolute;right:12px;top:50%;transform:translateY(-50%);font-size:19px;font-weight:800}.quantityDialog button.variantUnavailable:disabled{background:#eeeae5;color:#8a8179;border:2px dashed #c9c0b7;opacity:1}
