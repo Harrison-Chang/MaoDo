@@ -39,3 +39,6 @@ main{grid-template-columns:minmax(0,1fr)}main>section{min-width:0}.siteBar #filt
 
 /* V4.4.3 warm monochromatic variant states */
 .quantityDialog button.variantAvailable{background:#a34b32;color:#fff;border-color:#a34b32}.quantityDialog button.variantAvailable:hover{background:#873d29}.quantityDialog button.variantUnavailable:disabled{background:#efe3d8;color:#79594b;border-color:#d6c2b1;opacity:1}
+
+/* V4.4.5 centered flavor-only choices */
+.quantityDialog button.variantOption{text-align:center}
