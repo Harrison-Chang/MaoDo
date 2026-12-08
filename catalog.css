@@ -36,3 +36,6 @@ main{grid-template-columns:minmax(0,1fr)}main>section{min-width:0}.siteBar #filt
 
 /* V4.4.2 variant availability contrast */
 .quantityDialog button.variantOption{display:block;width:100%;margin:8px 0;min-height:44px;text-align:left;white-space:normal;line-height:1.5;font-weight:600;border:1px solid}.quantityDialog button.variantAvailable{background:#e0f2e6;color:#205b38;border-color:#83b79a}.quantityDialog button.variantAvailable:hover{background:#c8e8d5}.quantityDialog button.variantUnavailable:disabled{background:#f0ece8;color:#8c392d;border-color:#d6c9c0;opacity:1;cursor:not-allowed}
+
+/* V4.4.3 warm monochromatic variant states */
+.quantityDialog button.variantAvailable{background:#a34b32;color:#fff;border-color:#a34b32}.quantityDialog button.variantAvailable:hover{background:#873d29}.quantityDialog button.variantUnavailable:disabled{background:#efe3d8;color:#79594b;border-color:#d6c2b1;opacity:1}
