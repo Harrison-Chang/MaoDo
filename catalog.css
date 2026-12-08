@@ -42,3 +42,6 @@ main{grid-template-columns:minmax(0,1fr)}main>section{min-width:0}.siteBar #filt
 
 /* V4.4.5 centered flavor-only choices */
 .quantityDialog button.variantOption{text-align:center}
+
+/* V4.4.6 cart feedback anchored below sticky navigation */
+.siteBar #cartToast{position:absolute;top:calc(100% + 8px);bottom:auto;right:max(16px,5vw);max-width:min(420px,calc(100vw - 32px));width:max-content;overflow-wrap:anywhere;pointer-events:none;font-size:14px;line-height:1.5;background:#795044;color:#fff;z-index:31}@media(max-width:700px){.siteBar #cartToast{right:12px;max-width:calc(100vw - 24px);font-size:13px}}
