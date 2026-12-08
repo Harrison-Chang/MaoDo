@@ -24,3 +24,6 @@
 
 /* V4.3.5 prominent back-to-top */
 #backToTop{background:#a34b32;color:#fff;border-color:#a34b32}#backToTop:hover{background:#873d29}#backToTop:focus-visible{outline-color:#624438}
+
+/* V4.3.6 consistent catalog card rows; fallback retains full text. */
+#grid>article{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto auto minmax(2.7em,auto) auto auto auto auto;align-content:start;min-width:0}#grid>article>.photo{width:100%;height:auto;aspect-ratio:4/3;min-height:0;object-fit:contain;align-self:start}#grid>article>h3{line-height:1.35;min-height:2.7em}#grid>article>p{overflow-wrap:anywhere}#grid>article>p:nth-child(2){min-height:1.6em;align-self:start}#grid>article>button,#grid>article>.purchase{margin-top:0;align-self:end}#grid>article>button,#grid>article>.purchase>button{min-height:44px}#grid>article>.purchase{align-self:stretch} @supports(grid-template-rows:subgrid){#grid>article{grid-row:span 8;grid-template-rows:subgrid;align-content:normal;row-gap:8px}#grid>article>h3{min-height:2.7em}#grid>article>button{align-self:end}#grid>article>.purchase{align-self:end}}
