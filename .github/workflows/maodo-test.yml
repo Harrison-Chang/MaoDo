@@ -1,0 +1,31 @@
+name: MaoDo TEST deploy
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'deploy/test-version.txt'
+      - 'deploy/deploy-test.mjs'
+      - '.github/workflows/maodo-test.yml'
+permissions:
+  contents: read
+concurrency:
+  group: maodo-test-deploy
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: maodo-test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate and deploy TEST
+        run: node deploy/deploy-test.mjs
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+          TEST_SCRIPT_ID: ${{ vars.TEST_SCRIPT_ID }}
+          TEST_DEPLOYMENT_ID: ${{ vars.TEST_DEPLOYMENT_ID }}
