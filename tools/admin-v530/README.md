@@ -1,0 +1,2 @@
+# V530 隔離候選版
+尚未部署。使用獨立商品及訂單副本；不得設定正式表 ID。V530_TEST_ONLY=yes、ADMIN_EMAILS、ORDER_SHEET_ID、PRODUCT_SHEET_ID；Advanced Sheets service。管理頁 ?admin=1。共用 Apps Script 專案鎖。人工移列仍有競態，禁止測試期間移列。商品新增、圖片上傳、正式遷移、八狀態驗證及效期欄位核對尚待完成。
