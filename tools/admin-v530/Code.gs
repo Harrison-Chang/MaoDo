@@ -3,6 +3,7 @@ function publicOrderGet_(){return ContentService.createTextOutput(JSON.stringify
 function publicOrderPost_(e){let result;try{result=createOrder_(JSON.parse(e.postData.contents));}catch(err){result={ok:false,message:err.publicMessage||'暫時無法送單，請保留購物車並重試。'};}return ContentService.createTextOutput(JSON.stringify(result)).setMimeType(ContentService.MimeType.JSON)}
 function reject_(message){const e=new Error(message);e.publicMessage=message;throw e}
 function createOrder_(p){
+ assertTest_();
  if(PropertiesService.getScriptProperties().getProperty('V530_TEST_ONLY')!=='yes')throw Error('僅限隔離測試');
  if(!p||typeof p.requestId!=='string'||!/^[a-f0-9-]{36}$/i.test(p.requestId)||!Array.isArray(p.items)||p.items.length<1||p.items.length>100)reject_('訂單格式不正確');
  const nickname=typeof p.nickname==='string'?p.nickname.trim():'';
@@ -66,6 +67,7 @@ function orderCleanupChange(e){
  if(e&&['REMOVE_ROW','INSERT_ROW','OTHER'].includes(e.changeType))cleanupOrphanDetails_();
 }
 function cleanupOrphanDetails_(){
+ assertTest_();
  const id=PropertiesService.getScriptProperties().getProperty('ORDER_SHEET_ID');
  const lock=LockService.getScriptLock();lock.waitLock(20000);
  try{
@@ -138,6 +140,7 @@ function archiveMoves_(b,sources){
 
 // V519: independent, allowlisted Apps Script web app. No production data access.
 function requireAdmin_() {
+ assertTest_();
  if(PropertiesService.getScriptProperties().getProperty('V530_TEST_ONLY')!=='yes')throw Error('僅限隔離測試');
   var allowed = (PropertiesService.getScriptProperties().getProperty('ADMIN_EMAILS') || '').split(',').map(function(x){return x.trim().toLowerCase();}).filter(Boolean);
   var email = (Session.getActiveUser().getEmail() || '').trim().toLowerCase();
@@ -151,7 +154,7 @@ function checkAdmin() { requireAdmin_(); return {ok:true,version:'530'}; }
 function listTestOrders(){
  requireAdmin_();
  const id=PropertiesService.getScriptProperties().getProperty('ORDER_SHEET_ID');
- if(!id||id===PropertiesService.getScriptProperties().getProperty('TEST_ORDER_SHEET_ID'))throw Error('請設定正式接單試算表 ID');
+ if(!id)throw Error('請設定正式接單試算表 ID');
  const b=SpreadsheetApp.openById(id),d=b.getSheetByName('訂單明細');
  const heads=b.getSheets().filter(s=>s.getName()==='訂單總表'||/^歷史\(\d+\/\d{2}-\d{2}\)$/.test(s.getName()));
  if(!b.getSheetByName('訂單總表')||!d)throw Error('正式訂單分頁不存在');
@@ -175,7 +178,7 @@ function saveOrder(id,draft,revision){
  const lock=LockService.getScriptLock();lock.waitLock(20000);
  try{
  const props=PropertiesService.getScriptProperties(),bid=props.getProperty('ORDER_SHEET_ID');
- if(!bid||bid===props.getProperty('TEST_ORDER_SHEET_ID'))throw Error('正式資料設定錯誤');
+ if(!bid)throw Error('正式資料設定錯誤');
  const b=SpreadsheetApp.openById(bid),s=b.getSheetByName('訂單總表');
  if(!s||s.getRange(1,1,1,12).getDisplayValues()[0].join('|')!=='訂單狀態|訂單編號|訂購日期時間|LINE暱稱|總件數|合計|運費|總金額|付款方式|備註|請求識別碼|請求摘要')throw Error('欄位不符');
  const hits=s.getLastRow()>1?s.getRange(2,2,s.getLastRow()-1,1).createTextFinder(id).matchEntireCell(true).findAll():[];
@@ -203,3 +206,11 @@ const PRODUCT_HEADER_='商品編號|品牌|大分類|商品名稱|上架狀態|�
 function productTabs_(b){const s=b.getSheetByName('目錄');if(!s)throw Error('缺少目錄');return [...new Set(s.getRange(1,1,s.getLastRow(),1).getDisplayValues().flat().map(x=>x.trim()).filter(Boolean))].map(n=>b.getSheetByName(n)||b.getSheetByName(n+' ')).filter(s=>s&&s.getRange(1,1,1,12).getDisplayValues()[0].join('|')===PRODUCT_HEADER_)}
 function listProducts(){requireAdmin_();const b=productBook_(),out=[];for(const s of productTabs_(b)){const rows=s.getRange(1,1,Math.max(1,s.getLastRow()),13).getDisplayValues();const expiry=rows[0][12]==='有效期限';for(let i=1;i<rows.length;i++){const r=rows[i];if(!r[3])continue;out.push({id:r[0],tab:s.getName(),brand:r[1],category:r[2],name:r[3],status:r[4],on:r[4]==='上架',spec:r[5],price:r[6],img:r[7],description:r[8],group:r[10],option:r[11],expiry:expiry?r[12]:'',revision:JSON.stringify(r.slice(0,13))})}}return out}
 function saveProduct(p){requireAdmin_();const lock=LockService.getScriptLock();lock.waitLock(20000);try{const b=productBook_(),s=productTabs_(b).find(x=>x.getName()===p.tab);if(!s)throw Error('品牌分頁不符');const rows=s.getRange(1,1,Math.max(1,s.getLastRow()),13).getDisplayValues();const hits=rows.map((r,i)=>r[0]===p.id&&JSON.stringify(r.slice(0,13))===p.revision?i+1:0).filter(Boolean);if(hits.length!==1)throw Error('商品已變更，請重新整理');const n=hits[0];if(!p.name||!p.category||!['上架','下架','隱藏'].includes(p.status)||!/^\d+(\.\d{1,2})?$/.test(String(p.price)))throw Error('商品欄位不符');const vals=[p.category,p.name,p.status,p.spec,String(p.price),p.img,p.description,p.group,p.option];if(vals.some(x=>typeof x!=='string'||/^\s*=/.test(x)||x.length>10000))throw Error('欄位格式不符');if(p.img&&!/^https:\/\//.test(p.img))throw Error('圖片須為 HTTPS');if(p.expiry&&!/^\d{4}-\d{2}-\d{2}$/.test(p.expiry))throw Error('效期格式不符');if(rows[0][12]&&rows[0][12]!=='有效期限')throw Error('M 欄已有其他用途');const cell=x=>({userEnteredValue:{stringValue:x}}),req=(col,v)=>({updateCells:{start:{sheetId:s.getSheetId(),rowIndex:n-1,columnIndex:col},rows:[{values:v}],fields:'userEnteredValue'}});const requests=[req(2,vals.slice(0,4).map(cell).concat([{userEnteredValue:{numberValue:Number(p.price)}}],vals.slice(5,7).map(cell))),req(10,vals.slice(7).map(cell)),req(12,[cell(p.expiry||'')])];if(!rows[0][12])requests.push({updateCells:{start:{sheetId:s.getSheetId(),rowIndex:0,columnIndex:12},rows:[{values:[cell('有效期限')]}],fields:'userEnteredValue'}});Sheets.Spreadsheets.batchUpdate({requests},b.getId());return true}finally{lock.releaseLock()}}
+
+function assertTest_(){const p=PropertiesService.getScriptProperties();if(p.getProperty('V530_TEST_ONLY')!=='yes')throw Error('僅限隔離測試');for(const k of ['ORDER_SHEET_ID','PRODUCT_SHEET_ID']){const id=p.getProperty(k);if(!id)throw Error('缺少測試表設定');const b=SpreadsheetApp.openById(id),s=b.getSheetByName('V530_TEST_ONLY');if(!s||s.getRange('A1').getDisplayValue()!=='V530_TEST_ONLY')throw Error('拒絕非測試試算表')}}
+function productBrands(){requireAdmin_();return productTabs_(productBook_()).map(s=>({tab:s.getName(),brand:s.getRange(2,2).getDisplayValue()}))}
+function addProduct(p){requireAdmin_();const lock=LockService.getScriptLock();lock.waitLock(20000);try{const b=productBook_(),s=productTabs_(b).find(x=>x.getName()===p.tab);if(!s)throw Error('品牌不存在');const n=s.getLastRow()+1;if(n<3)throw Error('缺少公式範本');const a=s.getRange(n-1,1).getFormulaR1C1(),j=s.getRange(n-1,10).getFormulaR1C1(),brand=s.getRange(n-1,2).getDisplayValue();if(!a||!j||!brand)throw Error('末列缺少原始公式或品牌');if(!p.name||!p.category||!['上架','下架','隱藏'].includes(p.status)||!/^\d+(\.\d{1,2})?$/.test(String(p.price)))throw Error('商品欄位不符');const vals=[brand,p.category,p.name,p.status,p.spec,String(p.price),p.img,p.description,p.group,p.option,p.expiry];if(vals.some(x=>typeof x!=='string'||/^\s*=/.test(x)||x.length>10000))throw Error('欄位格式不符');if(p.img&&!/^https:\/\//.test(p.img))throw Error('圖片網址錯誤');if(p.expiry&&!/^\d{4}-\d{2}-\d{2}$/.test(p.expiry))throw Error('效期格式錯誤');if(s.getRange(1,13).getDisplayValue()&&!['有效期限'].includes(s.getRange(1,13).getDisplayValue()))throw Error('M 欄已有用途');if(n>s.getMaxRows())s.insertRowsAfter(s.getMaxRows(),1);s.getRange(n-1,1,1,13).copyTo(s.getRange(n,1,1,13),SpreadsheetApp.CopyPasteType.PASTE_FORMAT,false);s.getRange(n-1,1,1,13).copyTo(s.getRange(n,1,1,13),SpreadsheetApp.CopyPasteType.PASTE_DATA_VALIDATION,false);s.getRange(n,1).setFormulaR1C1(a);s.getRange(n,10).setFormulaR1C1(j);s.getRange(n,2,1,8).setValues([[...vals.slice(0,5),Number(p.price),p.img,p.description]]);s.getRange(n,11,1,3).setValues([[p.group,p.option,p.expiry]]);s.getRange(1,13).setValue('有效期限');SpreadsheetApp.flush();return true}finally{lock.releaseLock()}}
+function uploadProductImage(data){requireAdmin_();const token=PropertiesService.getScriptProperties().getProperty('MAODO_GITHUB_TOKEN');if(!token)throw Error('尚未設定圖片授權');if(typeof data!=='string'||data.length>5500000)throw Error('圖片過大');const bytes=Utilities.base64Decode(data);if(bytes.length<12||bytes.length>4000000||(bytes[0]&255)!==255||(bytes[1]&255)!==216||(bytes[2]&255)!==255)throw Error('僅接受 JPEG');const path='images/test-v530/'+Utilities.getUuid()+'.jpg';const res=UrlFetchApp.fetch('https://api.github.com/repos/Harrison-Chang/MaoDo/contents/'+path,{method:'put',contentType:'application/json',headers:{Authorization:'Bearer '+token,Accept:'application/vnd.github+json'},payload:JSON.stringify({message:'V530 test image',content:data,branch:'main'}),muteHttpExceptions:true});if(res.getResponseCode()!==201)throw Error('圖片上傳失敗 HTTP '+res.getResponseCode());return 'https://raw.githubusercontent.com/Harrison-Chang/MaoDo/main/'+path}
+function setupTest(){requireAdmin_();const b=SpreadsheetApp.openById(PropertiesService.getScriptProperties().getProperty('ORDER_SHEET_ID'));const rule=SpreadsheetApp.newDataValidation().requireValueInList(STATES_,true).setAllowInvalid(false).build();for(const s of orderHeads_(b))s.getRange(2,1,s.getMaxRows()-1,1).setDataValidation(rule);return true}
+function adminSettings(){return {email:requireAdmin_(),version:'530.1',archive:PropertiesService.getScriptProperties().getProperty('ORDER_ARCHIVE_ENABLED')==='yes'}}
+function archiveNow(){requireAdmin_();cleanupOrphanDetails_();return true}
