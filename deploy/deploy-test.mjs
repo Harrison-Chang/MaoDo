@@ -1,0 +1,34 @@
+import fs from 'node:fs';
+import vm from 'node:vm';
+const dir=fs.readFileSync('deploy/test-version.txt','utf8').trim();
+if(!/^tools\/admin-v530[0-9a-z]+$/.test(dir))throw Error('Invalid test version');
+const files=fs.readdirSync(dir).filter(n=>/\.(gs|html)$/.test(n)).map(n=>({name:n.replace(/\.(gs|html)$/,''),type:n.endsWith('.gs')?'SERVER_JS':'HTML',source:fs.readFileSync(dir+'/'+n,'utf8')}));
+for(const f of files){if(f.type==='SERVER_JS')new vm.Script(f.source,{filename:f.name});else for(const m of f.source.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi))new vm.Script(m[1],{filename:f.name});}
+if(!files.some(f=>f.name==='Code'&&f.source.includes('V530_TEST_ONLY'))||!files.some(f=>f.name==='Index'))throw Error('Test guard or files missing');
+console.log('Syntax checks passed:',dir);
+const e=process.env;
+for(const k of ['GOOGLE_CLIENT_ID','GOOGLE_CLIENT_SECRET','GOOGLE_REFRESH_TOKEN','TEST_SCRIPT_ID','TEST_DEPLOYMENT_ID'])if(!e[k])throw Error('Missing configuration: '+k);
+const token=await fetch('https://oauth2.googleapis.com/token',{method:'POST',body:new URLSearchParams({client_id:e.GOOGLE_CLIENT_ID,client_secret:e.GOOGLE_CLIENT_SECRET,refresh_token:e.GOOGLE_REFRESH_TOKEN,grant_type:'refresh_token'})});
+if(!token.ok)throw Error('OAuth refresh failed: '+token.status);
+const {access_token}=await token.json();
+const root='https://script.googleapis.com/v1/projects/'+encodeURIComponent(e.TEST_SCRIPT_ID);
+async function api(path,method='GET',body){const r=await fetch(root+path,{method,headers:{Authorization:'Bearer '+access_token,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});if(!r.ok)throw Error(method+' '+path+' failed: '+r.status);return r.json();}
+const project=await api('');
+if(project.title!=='MaoDo V530 TEST')throw Error('Refusing non-test project');
+const depPath='/deployments/'+encodeURIComponent(e.TEST_DEPLOYMENT_ID);
+const dep=await api(depPath);
+if(!/TEST/i.test(dep.deploymentConfig?.description||''))throw Error('Refusing non-test deployment');
+const old=await api('/content');
+const manifest=old.files.find(f=>f.name==='appsscript'&&f.type==='JSON');
+if(!manifest)throw Error('Missing manifest');
+const config=JSON.parse(manifest.source);
+if(config.webapp?.executeAs!=='USER_ACCESSING')throw Error('Unexpected execution identity');
+const payload={files:[...files,{name:'appsscript',type:'JSON',source:manifest.source}]};
+await api('/content','PUT',payload);
+const readback=await api('/content');
+for(const f of payload.files)if(!readback.files.some(x=>x.name===f.name&&x.source===f.source))throw Error('Readback mismatch: '+f.name);
+const v=await api('/versions','POST',{description:'TEST '+dir});
+await api(depPath,'PUT',{deploymentConfig:{scriptId:e.TEST_SCRIPT_ID,versionNumber:v.versionNumber,manifestFileName:'appsscript',description:'MaoDo TEST '+dir}});
+const verified=await api(depPath);
+if(verified.deploymentConfig.versionNumber!==v.versionNumber)throw Error('Deployment verification failed');
+console.log('TEST deployment verified, version '+v.versionNumber);
