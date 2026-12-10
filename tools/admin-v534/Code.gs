@@ -303,7 +303,7 @@ function effective534_(p,link,stops){if(p.status==='隱藏')return '隱藏';if(s
 function listProducts(){const products=listProductsRaw534_(),b=stockBook_();if(!b.getSheetByName('庫存主檔'))return products;const {m,links}=stockState_(b),map=new Map(links.map(r=>[r[0],{available:Math.floor((m.get(r[1])[1]-m.get(r[1])[2])/r[2])}])),stops=stopSet534_();return products.map(p=>{const status=effective534_(p,map.get(p.id),stops);return {...p,status,on:status==='上架'}})}
 function resumeStock534(sku){return stockLock_(b=>{if(!stockRows_(b,'庫存對應').some(r=>r[0]===sku))throw Error('商品尚未盤點');const s=stopSheet534_(b,true);Sheets.Spreadsheets.batchUpdate({requests:[stockAppend_(s,[[sku,'恢復']])]},b.getId());return true})}
 
-function inventoryVersion5344(){requireAdmin_();assertTest_();return 'V535.0'}
+function inventoryVersion5344(){requireAdmin_();assertTest_();return 'V535.1'}
 function stockCatalog5344(){return stockCatalog533()}
 function listProducts5344(){return listProducts()}
 
