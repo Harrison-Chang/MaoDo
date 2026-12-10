@@ -199,7 +199,7 @@ function saveOrder(id,draft,revision){
  }finally{lock.releaseLock()}
 }
 
-function doGet(e){if(e&&e.parameter&&e.parameter.catalogTest==='1'){try{requireAdmin_();assertTest_();return HtmlService.createHtmlOutputFromFile('CatalogTest').setTitle('MaoDo 商品連動測試')}catch(err){return HtmlService.createHtmlOutput('未授權')}}if(e&&e.parameter&&e.parameter.admin==='1'){try{requireAdmin_();return HtmlService.createHtmlOutputFromFile('Index').setTitle('MaoDo V530')}catch(e){return HtmlService.createHtmlOutput('未授權')}}return publicOrderGet_()}
+function doGet(e){if(e&&e.parameter&&e.parameter.storeTest==='1'){try{requireAdmin_();assertTest_();return HtmlService.createHtmlOutputFromFile('Index').setTitle('MaoDo V534.4 前台測試')}catch(err){return HtmlService.createHtmlOutput('未授權')}}if(e&&e.parameter&&e.parameter.catalogTest==='1'){try{requireAdmin_();assertTest_();return HtmlService.createHtmlOutputFromFile('CatalogTest').setTitle('MaoDo 商品連動測試')}catch(err){return HtmlService.createHtmlOutput('未授權')}}if(e&&e.parameter&&e.parameter.admin==='1'){try{requireAdmin_();return HtmlService.createHtmlOutputFromFile('Index').setTitle('MaoDo V530')}catch(e){return HtmlService.createHtmlOutput('未授權')}}return publicOrderGet_()}
 function doPost(e){return publicOrderPost_(e)}
 function productBook_(){const p=PropertiesService.getScriptProperties(),id=p.getProperty('PRODUCT_SHEET_ID');if(!id||id===p.getProperty('ORDER_SHEET_ID'))throw Error('商品表設定錯誤');return SpreadsheetApp.openById(id)}
 const PRODUCT_HEADER_='商品編號|品牌|大分類|商品名稱|上架狀態|規格|群組價格|圖片網址|商品介紹|排序|商品群組|選項名稱';
@@ -302,3 +302,7 @@ function stopSet534_(){const s=stopSheet534_(stockBookInternal534_(),false),m=ne
 function effective534_(p,link,stops){if(p.status==='隱藏')return '隱藏';if(stops.has(p.id))return '下架';return link?(link.available>0?'上架':'下架'):p.status}
 function listProducts(){const products=listProductsRaw534_(),b=stockBook_();if(!b.getSheetByName('庫存主檔'))return products;const {m,links}=stockState_(b),map=new Map(links.map(r=>[r[0],{available:Math.floor((m.get(r[1])[1]-m.get(r[1])[2])/r[2])}])),stops=stopSet534_();return products.map(p=>{const status=effective534_(p,map.get(p.id),stops);return {...p,status,on:status==='上架'}})}
 function resumeStock534(sku){return stockLock_(b=>{if(!stockRows_(b,'庫存對應').some(r=>r[0]===sku))throw Error('商品尚未盤點');const s=stopSheet534_(b,true);Sheets.Spreadsheets.batchUpdate({requests:[stockAppend_(s,[[sku,'恢復']])]},b.getId());return true})}
+
+function inventoryVersion5344(){requireAdmin_();assertTest_();return 'V534.4'}
+function stockCatalog5344(){return stockCatalog533()}
+function listProducts5344(){return listProducts()}
