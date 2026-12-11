@@ -1,5 +1,16 @@
 // MaoDo V4.0 order service. Set Script Properties before deployment.
-function doGet(){return ContentService.createTextOutput(JSON.stringify({service:'MaoDo orders',version:456})).setMimeType(ContentService.MimeType.JSON)}
+function doGet(e) {
+  let result = {service: 'MaoDo orders', version: 456};
+  if (e?.parameter?.stock === '1') {
+    try {
+      result = publicStockGet_();
+    } catch (error) {
+      console.error(error.message);
+      result = {ok: false, version: PUBLIC_STOCK_VERSION_, message: '庫存資料暫時無法確認'};
+    }
+  }
+  return ContentService.createTextOutput(JSON.stringify(result)).setMimeType(ContentService.MimeType.JSON);
+}
 function doPost(e){let result;try{result=createOrder_(JSON.parse(e.postData.contents));}catch(err){result={ok:false,message:err.publicMessage||'暫時無法送單，請保留購物車並重試。'};}return ContentService.createTextOutput(JSON.stringify(result)).setMimeType(ContentService.MimeType.JSON)}
 function reject_(message){const e=new Error(message);e.publicMessage=message;throw e}
 function createOrder_(p){
@@ -25,6 +36,8 @@ function createOrder_(p){
  const ix={};['商品編號','品牌','商品名稱','規格','上架狀態','群組價格'].forEach(k=>{ix[k]=headers.indexOf(k);if(ix[k]<0)throw Error('Missing column')});
  const map=new Map();rows.forEach(r=>{const id=String(r[ix['商品編號']]||'').trim();if(!id)return;for(const key of ['sku:'+id,JSON.stringify(['品牌','商品名稱','規格'].map(k=>String(r[ix[k]]||'').trim()))]){if(!map.has(key))map.set(key,[]);map.get(key).push(r)}});const resolved=new Set();
  let total=0,count=0;const lines=items.map(x=>{const matches=map.get(x.key)||[];if(matches.length!==1)reject_('商品資料已變更，請重新確認購物車');const r=matches[0],get=k=>String(r[ix[k]]||'').trim();if(resolved.has(get('商品編號')))reject_('商品重複');resolved.add(get('商品編號'));const raw=get('群組價格').replace(/,/g,''),price=Number(raw);if(get('上架狀態')!=='上架'||!raw||!Number.isFinite(price)||price<0||price!==x.price)reject_('商品價格或庫存狀態已變更，請重新確認購物車');const sub=Math.round(price*x.qty*100)/100;total+=sub;count+=x.qty;return [get('商品編號'),get('品牌'),get('商品名稱'),get('規格'),x.qty,price,sub]});
+ const stock = publicStockSnapshot_(publicStockConfig_(props), book, previous, rows, ix);
+ const stockRows = publicStockReservation_(stock, lines);
  total=Math.round(total*100)/100;
  const prefix='MD'+day+'-',max=previous.reduce((n,r)=>String(r[1]).startsWith(prefix)?Math.max(n,Number(String(r[1]).slice(prefix.length))||0):n,0);
  const seq=Math.max(max,Number(props.getProperty('SEQ_'+day))||0)+1;props.setProperty('SEQ_'+day,String(seq));const no=prefix+String(seq).padStart(4,'0');
@@ -32,7 +45,12 @@ function createOrder_(p){
  const n=head.getLastRow()+1;
  const formula='=IF(G'+n+'="","",F'+n+'+SWITCH(G'+n+',"宅配145",145,"賣貨便運費38",38,"面交免運",0,"滿額免運",0,NA()))';
  // Atomic append across both tabs, using the advanced Google Sheets service.
- Sheets.Spreadsheets.batchUpdate({requests:[{appendCells:{sheetId:head.getSheetId(),rows:[row(['待確認',no,date,nickname,count,total,'',{formulaValue:formula},'','',p.requestId,digest])],fields:'userEnteredValue'}},{appendCells:{sheetId:detail.getSheetId(),rows:lines.map(x=>row([no,...x])),fields:'userEnteredValue'}}]},orderId);
+ Sheets.Spreadsheets.batchUpdate({requests:[{appendCells:{sheetId:head.getSheetId(),rows:[row(['待確認',no,date,nickname,count,total,'',{formulaValue:formula},'','',p.requestId,digest])],fields:'userEnteredValue'}},{appendCells:{sheetId:detail.getSheetId(),rows:lines.map(x=>row([no,...x])),fields:'userEnteredValue'}},
+  {appendCells:{sheetId:stock.ledger.getSheetId(),rows:stockRows.map(x=>{
+    const reservation=row([no,...x]);
+    reservation.values.push({userEnteredValue:{boolValue:false},dataValidation:{condition:{type:'BOOLEAN'},strict:true}});
+    return reservation;
+  }),fields:'userEnteredValue,dataValidation'}}]},orderId);
  return {ok:true,orderNo:no,date,count,total};
  }finally{lock.releaseLock()}
 }
@@ -133,4 +151,144 @@ function archiveMoves_(b,sources){
  for(const m of moves){const d=destinations.get(m.target),id=d.getSheetId(),n=next.has(id)?next.get(id):d.getLastRow();if(n>=d.getMaxRows())d.insertRowsAfter(d.getMaxRows(),100);next.set(id,n+1);requests.push({copyPaste:{source:{sheetId:m.s.getSheetId(),startRowIndex:m.i,endRowIndex:m.i+1,startColumnIndex:0,endColumnIndex:12},destination:{sheetId:id,startRowIndex:n,endRowIndex:n+1,startColumnIndex:0,endColumnIndex:12},pasteType:'PASTE_NORMAL',pasteOrientation:'NORMAL'}})}
  for(const s of sources){const indices=moves.filter(m=>m.s===s).map(m=>m.i).sort((a,b)=>b-a);for(const i of indices)requests.push({deleteDimension:{range:{sheetId:s.getSheetId(),dimension:'ROWS',startIndex:i,endIndex:i+1}}})}
  return requests;
+}
+
+const PUBLIC_STOCK_VERSION_ = 1;
+const PUBLIC_STOCK_LEDGER_ = '官網訂單庫存保留';
+const PUBLIC_STOCK_LEDGER_HEADERS_ = ['訂單編號', '商品編號', '保留數量', '實庫存已扣帳'];
+
+function publicStockConfig_(props) {
+  const sourceId = props.getProperty('PUBLIC_STOCK_SHEET_ID');
+  if (!sourceId) throw Error('Public stock configuration missing');
+  if ([props.getProperty('ORDER_SHEET_ID'), props.getProperty('PRODUCT_SHEET_ID')].includes(sourceId)) {
+    throw Error('Stock source must be separate from the catalogue and order workbooks');
+  }
+  return {sourceId};
+}
+
+function publicStockIdentity_(brand, name, spec) {
+  return JSON.stringify([brand, name, spec].map(value =>
+    String(value ?? '').normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase()
+  ));
+}
+
+function publicStockSource_(sourceId) {
+  const directory = Sheets.Spreadsheets.Values.get(sourceId, "'目錄'!A1:A").values || [];
+  const tabs = [...new Set(directory.map(row => String(row[0] || '').trim()).filter(Boolean))];
+  if (!tabs.length) throw Error('Stock directory empty');
+  const ranges = tabs.map(tab => "'" + tab.replace(/'/g, "''") + "'!A:D");
+  const result = Sheets.Spreadsheets.Values.batchGet(sourceId, {ranges, valueRenderOption: 'UNFORMATTED_VALUE'});
+  if (result.valueRanges?.length !== tabs.length) throw Error('Stock tabs unavailable');
+  const counts = new Map();
+  for (const range of result.valueRanges) {
+    const [header, ...rows] = range.values || [];
+    if (!header || header.slice(1, 4).join('|') !== '品項|規格|數量') throw Error('Unexpected stock columns');
+    for (const [brand, name, spec, qty] of rows) {
+      if (!brand || !name) continue;
+      const key = publicStockIdentity_(brand, name, spec);
+      const value = Number.isSafeInteger(qty) && qty >= 0 ? qty : null;
+      counts.set(key, counts.has(key) ? null : value);
+    }
+  }
+  return counts;
+}
+
+function publicStockLedger_(book) {
+  const sheet = book.getSheetByName(PUBLIC_STOCK_LEDGER_);
+  if (!sheet || sheet.getRange(1, 1, 1, 4).getDisplayValues()[0].join('|') !== PUBLIC_STOCK_LEDGER_HEADERS_.join('|')) {
+    throw Error('Order stock ledger unavailable');
+  }
+  return sheet;
+}
+
+function publicStockPending_(sheet, orderRows) {
+  const statuses = new Map(orderRows.map(row => [String(row[1]), row[0]]));
+  const reserved = new Map();
+  if (sheet.getLastRow() < 2) return reserved;
+  for (const [orderNo, sku, qty, reconciled] of sheet.getRange(2, 1, sheet.getLastRow() - 1, 4).getValues()) {
+    if (orderNo === '' && sku === '' && qty === '' && reconciled !== true) continue;
+    const status = statuses.get(String(orderNo));
+    if (!status || !sku || !Number.isSafeInteger(qty) || qty < 1) {
+      throw Error('Order stock ledger inconsistent');
+    }
+    if (!reserved.has(sku)) reserved.set(sku, 0);
+    if (status === '已取消' || (reconciled === true && ['已出貨', '已完成'].includes(status))) continue;
+    const total = reserved.get(sku) + qty;
+    if (!Number.isSafeInteger(total)) throw Error('Stock reservations exceed supported range');
+    reserved.set(sku, total);
+  }
+  return reserved;
+}
+
+function publicStockSnapshot_(config, book, orderRows, catalogueRows, ix) {
+  const source = publicStockSource_(config.sourceId);
+  const ledger = publicStockLedger_(book);
+  const reserved = publicStockPending_(ledger, orderRows);
+  const products = catalogueRows.filter(row => row[ix['商品編號']]).map(row => ({
+    sku: String(row[ix['商品編號']]).trim(),
+    key: publicStockIdentity_(row[ix['品牌']], row[ix['商品名稱']], row[ix['規格']])
+  }));
+  const frequencies = new Map();
+  for (const {key} of products) frequencies.set(key, (frequencies.get(key) || 0) + 1);
+  const available = new Map();
+  for (const {sku, key} of products) {
+    if (!source.has(key)) {
+      if (reserved.has(sku)) available.set(sku, null);
+      continue;
+    }
+    const stock = source.get(key);
+    available.set(sku, stock === null || frequencies.get(key) !== 1 ? null : Math.max(0, stock - (reserved.get(sku) || 0)));
+  }
+  return {available, ledger};
+}
+
+function publicStockReservation_(stock, lines) {
+  const rows = [];
+  for (const [sku, , name, , qty] of lines) {
+    const available = stock.available.get(sku);
+    if (!Number.isSafeInteger(available)) reject_('庫存尚待確認：' + name);
+    if (qty > available) reject_('可售庫存不足：' + name + '，目前可售 ' + available + ' 件');
+    rows.push([sku, qty]);
+  }
+  return rows;
+}
+
+function publicStockCatalogRows_(productId) {
+  const sheet = SpreadsheetApp.openById(productId).getSheetByName('網站同步');
+  const rows = sheet.getDataRange().getDisplayValues();
+  const headers = rows.shift();
+  const ix = {};
+  for (const name of ['商品編號', '品牌', '商品名稱', '規格']) {
+    ix[name] = headers.indexOf(name);
+    if (ix[name] < 0) throw Error('Missing catalogue field');
+  }
+  return {rows, ix};
+}
+
+function publicStockGet_() {
+  const props = PropertiesService.getScriptProperties();
+  const config = publicStockConfig_(props);
+  const book = SpreadsheetApp.openById(props.getProperty('ORDER_SHEET_ID'));
+  const {rows, ix} = publicStockCatalogRows_(props.getProperty('PRODUCT_SHEET_ID'));
+  const orders = orderHeads_(book).flatMap(orderRows_);
+  const snapshot = publicStockSnapshot_(config, book, orders, rows, ix);
+  return {ok: true, version: PUBLIC_STOCK_VERSION_, available: [...snapshot.available]};
+}
+
+// Run from the project editor after configuration to create the reservation tab once.
+function setupPublicStock() {
+  const props = PropertiesService.getScriptProperties();
+  const config = publicStockConfig_(props);
+  publicStockSource_(config.sourceId);
+  const book = SpreadsheetApp.openById(props.getProperty('ORDER_SHEET_ID'));
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    if (!book.getSheetByName(PUBLIC_STOCK_LEDGER_)) {
+      book.insertSheet(PUBLIC_STOCK_LEDGER_).getRange(1, 1, 1, 4).setValues([PUBLIC_STOCK_LEDGER_HEADERS_]);
+    }
+    publicStockLedger_(book);
+  } finally {
+    lock.releaseLock();
+  }
 }
