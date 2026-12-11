@@ -11,7 +11,9 @@ function doGet(e) {
   let result = {service: 'MaoDo orders', version: 456};
   if (e?.parameter?.stock === '1') {
     try {
-      result = publicStockGet_();
+      const cache=CacheService.getScriptCache(), cached=cache.get('maoDo:public-stock:536');
+      result=cached?JSON.parse(cached):publicStockGet_();
+      if (!cached) cache.put('maoDo:public-stock:536',JSON.stringify(result),12);
     } catch (error) {
       console.error(error.message);
       result = {ok: false, version: PUBLIC_STOCK_VERSION_, message: '庫存資料暫時無法確認'};
@@ -45,7 +47,7 @@ function createOrder_(p){
  const ix={};['商品編號','品牌','商品名稱','規格','上架狀態','群組價格'].forEach(k=>{ix[k]=headers.indexOf(k);if(ix[k]<0)throw Error('Missing column')});
  const map=new Map();rows.forEach(r=>{const id=String(r[ix['商品編號']]||'').trim();if(!id)return;for(const key of ['sku:'+id,JSON.stringify(['品牌','商品名稱','規格'].map(k=>String(r[ix[k]]||'').trim()))]){if(!map.has(key))map.set(key,[]);map.get(key).push(r)}});const resolved=new Set();
  let total=0,count=0;const lines=items.map(x=>{const matches=map.get(x.key)||[];if(matches.length!==1)reject_('商品資料已變更，請重新確認購物車');const r=matches[0],get=k=>String(r[ix[k]]||'').trim();if(resolved.has(get('商品編號')))reject_('商品重複');resolved.add(get('商品編號'));const raw=get('群組價格').replace(/,/g,''),price=Number(raw);if(get('上架狀態')!=='上架'||!raw||!Number.isFinite(price)||price<0||price!==x.price)reject_('商品價格或庫存狀態已變更，請重新確認購物車');const sub=Math.round(price*x.qty*100)/100;total+=sub;count+=x.qty;return [get('商品編號'),get('品牌'),get('商品名稱'),get('規格'),x.qty,price,sub]});
- const stock = publicStockSnapshot_(publicStockConfig_(props), book, previous, rows, ix);
+ const stock = publicStockSnapshot_(publicStockConfig_(props), book, previous, rows, ix, fresh);
  const stockRows = publicStockReservation_(stock, lines);
  total=Math.round(total*100)/100;
  const prefix='MD'+day+'-',max=previous.reduce((n,r)=>String(r[1]).startsWith(prefix)?Math.max(n,Number(String(r[1]).slice(prefix.length))||0):n,0);
@@ -60,6 +62,7 @@ function createOrder_(p){
     reservation.values.push({userEnteredValue:{boolValue:false},dataValidation:{condition:{type:'BOOLEAN'},strict:true}});
     return reservation;
   }),fields:'userEnteredValue,dataValidation'}}]},orderId);
+ invalidateStock536_();
  return {ok:true,orderNo:no,date,count,total};
  }finally{lock.releaseLock()}
 }
@@ -213,10 +216,10 @@ function publicStockLedger_(book) {
   return sheet;
 }
 
-function publicStockPending_(sheet, orderRows, book) {
+function publicStockPending_(orderRows, ledgerRows) {
   const statuses = new Map(orderRows.map(row => [String(row[1]), row[0]]));
   const reserved = new Map();
-  for (const [orderNo, sku, qty, reconciled] of readFreshRows536_(book,sheet.getName(),'A:D',4).slice(1)) {
+  for (const [orderNo, sku, qty, reconciled] of ledgerRows) {
     if (orderNo === '' && sku === '' && qty === '' && reconciled !== true) continue;
     const status = statuses.get(String(orderNo));
     if (!status || !sku || !Number.isSafeInteger(qty) || qty < 1) {
@@ -231,8 +234,8 @@ function publicStockPending_(sheet, orderRows, book) {
   return reserved;
 }
 
-function publicStockSnapshot_(config, book, orderRows, catalogueRows, ix) {
-  const state = integratedStockState_(config, book, orderRows, catalogueRows, ix);
+function publicStockSnapshot_(config, book, orderRows, catalogueRows, ix, fresh) {
+  const state=integratedStockState_(config,book,orderRows,catalogueRows,ix,fresh);
   const available = new Map();
   for (const [sku, product] of state.products) {
     const link = state.links.get(sku);
@@ -275,8 +278,8 @@ function publicStockGet_() {
   const config = publicStockConfig_(props);
   const book = SpreadsheetApp.openById(props.getProperty('ORDER_SHEET_ID'));
   const {rows, ix} = publicStockCatalogRows_(props.getProperty('PRODUCT_SHEET_ID'));
-  const orders = freshOrderHeaders536_(book).rows;
-  const snapshot = publicStockSnapshot_(config, book, orders, rows, ix);
+  const fresh=freshOrderHeaders536_(book);
+  const snapshot=publicStockSnapshot_(config,book,fresh.rows,rows,ix,fresh);
   return {ok:true,version:PUBLIC_STOCK_VERSION_,available:[...snapshot.available],shared:[...snapshot.links]
     .map(([sku,{pool,factor}])=>[sku,pool.id,factor,pool.available])};
 }
@@ -363,13 +366,15 @@ function saveOrder(id,draft,revision){
  const rule=s.getRange(n,1).getDataValidation();
  if(!rule||rule.getCriteriaType()!==SpreadsheetApp.DataValidationCriteria.VALUE_IN_LIST)throw Error('訂單狀態驗證規則不符');
  if(!rule.getCriteriaValues()[0].includes(draft.status))throw Error('試算表尚未開放此狀態');
- const formula=readFreshRows536_(b,s.getName(),'H'+n,1,'FORMULA')[0]?.[0];
+ const formulaCells=readFreshRows536_(b,s.getName(),'B'+n+':H'+n,7,'FORMULA')[0]||[];
+ const formula=formulaCells[6];
  if(typeof formula!=='string'||!formula.startsWith('='))throw Error('總金額公式不存在，請先檢查試算表');
  const cell=x=>({userEnteredValue:{stringValue:x}});
  const req=(col,values)=>({updateCells:{start:{sheetId:s.getSheetId(),rowIndex:n-1,columnIndex:col},rows:[{values:values.map(cell)}],fields:'userEnteredValue'}});
- if(readFreshRows536_(b,s.getName(),'B'+n,1)[0]?.[0]!==id)throw Error('訂單位置變更，請重新同步');
+ if(formulaCells[0]!==id)throw Error('訂單位置變更，請重新同步');
  const reconciled=prepareShipment536_(b,id,v[0],draft.status,email);
  Sheets.Spreadsheets.batchUpdate({requests:[req(0,[draft.status]),req(6,[draft.shipping]),req(8,[draft.payment,draft.note]),...reconciled]},bid);
+ invalidateStock536_();
  return {ok:true};
  }finally{lock.releaseLock()}
 }
@@ -585,14 +590,18 @@ function readOptionalStockTab_(book, name, header) {
 }
 
 function readPhysicalRows_(book) {
-  const sourceId=book.getId();
-  const directory=Sheets.Spreadsheets.Values.get(sourceId,"'目錄'!A:A").values||[];
-  const names=[...new Set(directory.map(row=>String(row[0]||'').trim()).filter(Boolean))];
+  const directory=book.getSheetByName('目錄');
+  if (!directory || directory.getLastRow()<1) throw Error('庫存目錄空白');
+  const names=[...new Set(directory.getRange(1,1,directory.getLastRow(),1).getDisplayValues().map(row=>row[0].trim()).filter(Boolean))];
   if (!names.length) throw Error('庫存目錄空白');
   const sheetIds=new Map(book.getSheets().map(tab=>[tab.getName(),tab.getSheetId()]));
-  const response=Sheets.Spreadsheets.Values.batchGet(sourceId,{
-    ranges:names.map(name=>"'"+name.replace(/'/g,"''")+"'!A:E"),valueRenderOption:'UNFORMATTED_VALUE'});
-  if (response.valueRanges?.length !== names.length) throw Error('庫存分頁讀取不全');
+  const optional=[[OFFICIAL_STOCK_EXTRA_,'A:F',6],[OFFICIAL_STOCK_STOPS_,'A:B',2],[OFFICIAL_STOCK_LINKS_,'A:C',3]].filter(([tab])=>sheetIds.has(tab));
+  const requested=[...names.map(tab=>[tab,'A:E',5]),...optional];
+  const payload=Sheets.Spreadsheets.Values.batchGet(book.getId(),{
+    ranges:requested.map(([tab,range])=>sheetsRange536_(tab,range)),valueRenderOption:'UNFORMATTED_VALUE'});
+  if (payload.valueRanges?.length!==requested.length) throw Error('庫存分頁讀取不全');
+  const response={valueRanges:payload.valueRanges.slice(0,names.length)};
+  const extras=new Map(optional.map(([tab,,width],i)=>[tab,sheetRows536_(payload.valueRanges[names.length+i],width)]));
   const matches=new Map();
   for (const [i, range] of response.valueRanges.entries()) {
     const [header,...rows]=range.values||[];
@@ -605,31 +614,37 @@ function readPhysicalRows_(book) {
       matches.get(key).push(lot);
     }
   }
-  return matches;
+  return {matches,extras,sheetIds};
 }
 
 function stockNumber_(value) { return Number.isSafeInteger(value) && value>=0 ? value : null; }
 
-function integratedStockState_(config, orders, orderRows, catalogueRows, ix) {
+function integratedStockState_(config, orders, orderRows, catalogueRows, ix, fresh) {
   const source=SpreadsheetApp.openById(config.sourceId);
-  const ledger=publicStockLedger_(orders);
-  const reserved=publicStockPending_(ledger,orderRows,orders);
-  const physical=readPhysicalRows_(source);
-  const extra=new Map(), manualTab=source.getSheetByName(OFFICIAL_STOCK_EXTRA_);
-  if (manualTab) {
-    const values=readFreshRows536_(source,OFFICIAL_STOCK_EXTRA_,'A:F',6);
+  const {ledger,ledgerRows}=fresh || freshOrderHeaders536_(orders);
+  const reserved=publicStockPending_(orderRows,ledgerRows);
+  const {matches:physical,extras,sheetIds}=readPhysicalRows_(source);
+  const extra=new Map();
+  if (extras.has(OFFICIAL_STOCK_EXTRA_)) {
+    const values=extras.get(OFFICIAL_STOCK_EXTRA_);
     const header=values.shift();
     if (header.slice(0,5).join('|')!==OFFICIAL_EXTRA_HEADER_.join('|') || (header[5]&&header[5]!=='有效期限')) throw Error('手動庫存欄位不符');
     for (const [i,[sku,,,,qty,expiry]] of values.entries()) {
       if (!sku) continue;
       if (!extra.has(sku)) extra.set(sku,[]);
-      extra.get(sku).push({sheetId:manualTab.getSheetId(),row:i+1,col:4,qty:stockNumber_(qty),expiry:stockExpiry536_(expiry),sku});
+      extra.get(sku).push({sheetId:sheetIds.get(OFFICIAL_STOCK_EXTRA_),row:i+1,col:4,qty:stockNumber_(qty),expiry:stockExpiry536_(expiry),sku});
     }
   }
   const today=stockToday536_();
-  const stopped=new Set(readOptionalStockTab_(source,OFFICIAL_STOCK_STOPS_,OFFICIAL_STOP_HEADER_).filter(x=>x.row[1]===true).map(x=>x.row[0]));
+  function optionalRows(tab,header) {
+    if (!extras.has(tab)) return [];
+    const [found,...rows]=extras.get(tab);
+    if (!found||found.join('|')!==header.join('|')) throw Error('庫存欄位不符：'+tab);
+    return rows.filter(row=>row[0]);
+  }
+  const stopped=new Set(optionalRows(OFFICIAL_STOCK_STOPS_,OFFICIAL_STOP_HEADER_).filter(row=>row[1]===true).map(row=>row[0]));
   const manual=new Map();
-  for (const {row:[child,base,factor]} of readOptionalStockTab_(source,OFFICIAL_STOCK_LINKS_,OFFICIAL_LINK_HEADER_)) {
+  for (const [child,base,factor] of optionalRows(OFFICIAL_STOCK_LINKS_,OFFICIAL_LINK_HEADER_)) {
     if (!base || child===base || manual.has(child) || !Number.isSafeInteger(factor) || factor<1) throw Error('共用庫存對應異常');
     manual.set(child,{base,factor});
   }
@@ -676,11 +691,11 @@ function integratedStockState_(config, orders, orderRows, catalogueRows, ix) {
 
 function productionStockForAdmin_() {
   const orderBook=orderBookForAdmin_();
-  const orders=freshOrderHeaders536_(orderBook).rows;
+  const fresh=freshOrderHeaders536_(orderBook);
   const raw=listProductsRaw534_();
   const ix={'商品編號':0,'品牌':1,'商品名稱':2,'規格':3};
   const rows=raw.map(p=>[p.id,p.brand,p.name,p.spec]);
-  return {raw,state:integratedStockState_(adminStockConfig_(),orderBook,orders,rows,ix)};
+  return {raw,state:integratedStockState_(adminStockConfig_(),orderBook,fresh.rows,rows,ix,fresh)};
 }
 
 function adminStockLinks_(state) {
@@ -734,7 +749,7 @@ function stockBatch532(items) {
   try {
     const {state}=productionStockForAdmin_(), book=state.source;
     const history=new Set(readOptionalStockTab_(book,OFFICIAL_STOCK_EVENTS_,OFFICIAL_EVENT_HEADER_).map(x=>x.row[0]));
-    const requests=[],entries=[],events=[],identities=new Set(),ops=new Set();
+    const requests=[],lotChanges=[],entries=[],events=[],identities=new Set(),ops=new Set();
     for (const item of items) {
       const sku=String(item.sku||item.id||'').replace(/^SKU-/,'');
       const op=String(item.op||''), reason=String(item.reason||'').trim();
@@ -756,20 +771,21 @@ function stockBatch532(items) {
       const today=stockToday536_();
       if (previous===null) {
         const blank=(pool?.lots||[]).filter(lot=>lot.qty===null && (lot.expiry===null || (lot.expiry&&lot.expiry>=today)));
-        if (blank.length===1) requests.push(writeLotQuantity536_(book,blank[0],next));
+        if (blank.length===1) lotChanges.push({lot:blank[0],quantity:next});
         else entries.push([id,product.brand,product.name,product.spec,next,'']);
       } else if (next>previous) {
         const undated=pool.lots.find(lot=>lot.expiry===null&&lot.qty!==null);
-        if (undated) requests.push(writeLotQuantity536_(book,undated,undated.qty+next-previous));
+        if (undated) lotChanges.push({lot:undated,quantity:undated.qty+next-previous});
         else entries.push([id,product.brand,product.name,product.spec,next-previous,'']);
       } else if (next<previous) {
-        for (const {lot,after} of planFefo536_(pool.lots,previous-next,today)) requests.push(writeLotQuantity536_(book,lot,after));
+        for (const {lot,after} of planFefo536_(pool.lots,previous-next,today)) lotChanges.push({lot,quantity:after});
       }
       events.push([op,new Date().toISOString(),id,item.type,previous??'',next,reason,email]);
     }
+    requests.push(...writeLotQuantities536_(book,lotChanges));
     if (entries.length) requests.push(stockAppend_(managedLotsTab536_(book),entries));
     if (events.length) requests.push(stockAppend_(stockTabForWrite_(book,OFFICIAL_STOCK_EVENTS_,OFFICIAL_EVENT_HEADER_),events));
-    if (requests.length) Sheets.Spreadsheets.batchUpdate({requests},book.getId());
+    if (requests.length) {Sheets.Spreadsheets.batchUpdate({requests},book.getId());invalidateStock536_();}
     return true;
   } finally {lock.releaseLock();}
 }
@@ -822,18 +838,21 @@ function readFreshRows536_(book,tab,range,width,format='UNFORMATTED_VALUE') {
 
 function freshOrderHeaders536_(book) {
   const tabs=orderHeads_(book).map(sheet=>sheet.getName());
+  const ledger=publicStockLedger_(book);
   const response=Sheets.Spreadsheets.Values.batchGet(book.getId(),{
-    ranges:tabs.map(tab=>sheetsRange536_(tab,'A:L')),valueRenderOption:'UNFORMATTED_VALUE'});
-  if (response.valueRanges?.length!==tabs.length) throw Error('訂單分頁讀取不全');
+    ranges:[...tabs.map(tab=>sheetsRange536_(tab,'A:L')),sheetsRange536_(ledger.getName(),'A:D')],valueRenderOption:'UNFORMATTED_VALUE'});
+  if (response.valueRanges?.length!==tabs.length+1) throw Error('訂單分頁讀取不全');
   let activeLength;
-  const rows=response.valueRanges.flatMap((range,i)=>{
+  const rows=response.valueRanges.slice(0,-1).flatMap((range,i)=>{
     const [head,...body]=sheetRows536_(range,12);
     if (!head||head.join('|')!==ORDER_HEADER_) throw Error('訂單欄位不符：'+tabs[i]);
     if (tabs[i]==='訂單總表') activeLength=body.length+1;
     return body;
   });
   if (!activeLength) throw Error('找不到訂單總表');
-  return {rows,activeLength};
+  const [header,...ledgerRows]=sheetRows536_(response.valueRanges.at(-1),4);
+  if (!header||header.join('|')!==PUBLIC_STOCK_LEDGER_HEADERS_.join('|')) throw Error('訂單保留表欄位不符');
+  return {rows,activeLength,ledger,ledgerRows};
 }
 
 function orderDate536_(value) {
@@ -842,6 +861,11 @@ function orderDate536_(value) {
     return Utilities.formatDate(new Date(STOCK_EPOCH_+Math.round(value*STOCK_DAY_MS_)),'UTC','yyyy/MM/dd HH:mm:ss');
   }
   return String(value);
+}
+
+function invalidateStock536_() {
+  try {CacheService.getScriptCache().remove('maoDo:public-stock:536');}
+  catch (error) {console.warn(error.message);}
 }
 
 const STOCK_DAY_MS_ = 86400000;
@@ -909,9 +933,8 @@ function shipmentMarker536_(source, orderId) {
   return records[0] || null;
 }
 
-function ledgerLinesForShipment536_(book, orderId) {
-  const ledger = publicStockLedger_(book);
-  const rows = readFreshRows536_(book,ledger.getName(),'A:D',4).slice(1);
+function ledgerLinesForShipment536_(book, orderId, fresh) {
+  const {ledger,ledgerRows:rows}=fresh || freshOrderHeaders536_(book);
   const lines = rows.flatMap(([order,sku,qty,finished],i) => order === orderId ? [{sku,qty,finished,row:i+1}] : []);
   for (const line of lines) {
     if (!line.sku || !Number.isSafeInteger(line.qty) || line.qty < 1) throw Error('訂單庫存保留資料不完整');
@@ -931,7 +954,8 @@ function prepareShipment536_(book, orderId, status, nextStatus, email) {
     return [];
   }
 
-  const {ledger,lines} = ledgerLinesForShipment536_(book,orderId);
+  const fresh=freshOrderHeaders536_(book);
+  const {ledger,lines} = ledgerLinesForShipment536_(book,orderId,fresh);
   if (!lines.length) throw Error('此筆舊單沒有庫存保留紀錄，請先核對商品與數量');
   if (lines.some(line=>line.finished===true)) throw Error('訂單庫存保留已標記扣帳，請先核對');
   const manifest = JSON.stringify(lines.map(({sku,qty})=>[sku,qty]));
@@ -940,7 +964,8 @@ function prepareShipment536_(book, orderId, status, nextStatus, email) {
     try {written=JSON.parse(String(prior.row[2]));} catch {throw Error('出貨扣帳紀錄格式錯誤');}
     if (JSON.stringify(written.items)!==manifest) throw Error('本次出貨清單和已扣帳的清單不同');
   } else {
-    const {state} = productionStockForAdmin_();
+    const {rows,ix}=publicStockCatalogRows_(PropertiesService.getScriptProperties().getProperty('PRODUCT_SHEET_ID'));
+    const state=integratedStockState_(config,book,fresh.rows,rows,ix,fresh);
     const demand = new Map();
     for (const {sku,qty} of lines) {
       const link = state.links.get(sku);
@@ -949,36 +974,49 @@ function prepareShipment536_(book, orderId, status, nextStatus, email) {
       if (!Number.isSafeInteger(amount)) throw Error('出貨數量超過範圍');
       demand.set(link.pool.id,{pool:link.pool,amount});
     }
-    const requests=[], consumed=[];
+    const changes=[], consumed=[];
     const today=stockToday536_();
     for (const {pool,amount} of demand.values()) {
       if (pool.qty < pool.held || amount > pool.held) throw Error('可出貨庫存低於訂單總保留量：'+pool.id);
       for (const {lot,used,after} of planFefo536_(pool.lots,amount,today)) {
-        requests.push(writeLotQuantity536_(source,lot,after));
+        changes.push({lot,quantity:after});
         consumed.push([pool.id,lot.sheetId,lot.row+1,lot.expiry,used]);
       }
     }
     const marker=stockTabForWrite_(source,SHIPMENT_TAB_536_,SHIPMENT_HEADER_536_);
     const stored=JSON.stringify({items:JSON.parse(manifest),batches:consumed});
     if (stored.length>45000) throw Error('出貨批次太多，請先核對扣庫清單');
+    const requests=writeLotQuantities536_(source,changes);
     requests.push(stockAppend_(marker,[[orderId,new Date().toISOString(),stored,email]]));
     Sheets.Spreadsheets.batchUpdate({requests},source.getId());
+    invalidateStock536_();
   }
   return lines.map(line=>({updateCells:{start:{sheetId:ledger.getSheetId(),rowIndex:line.row,columnIndex:3},
     rows:[{values:[{userEnteredValue:{boolValue:true}}]}],fields:'userEnteredValue'}}));
 }
 
 function writeLotQuantity536_(source, lot, quantity) {
-  const sheet=source.getSheets().find(tab=>tab.getSheetId()===lot.sheetId);
-  if (!sheet) throw Error('庫存批次分頁不存在');
-  const row=lot.row+1,end=String.fromCharCode(66+lot.col),qtyColumn=String.fromCharCode(65+lot.col);
-  const values=readFreshRows536_(source,sheet.getName(),'A'+row+':'+end+row,lot.col+2)[0]||[];
-  if ((lot.sku && values[0]!==lot.sku) || (lot.key && publicStockIdentity_(...values.slice(0,3))!==lot.key) ||
-      stockExpiry536_(values[lot.col+1])!==lot.expiry) throw Error('庫存批次內容已變更，請重新整理');
-  const raw=readFreshRows536_(source,sheet.getName(),qtyColumn+row,1,'FORMULA')[0]?.[0];
-  if (typeof raw==='string'&&raw.startsWith('=')) throw Error('庫存批次的數量是公式，請先核對來源');
-  if (stockNumber_(values[lot.col])!==lot.qty) throw Error('庫存批次已變更，請重新整理');
-  return writeRows_(sheet,lot.row,lot.col,[[quantity]]);
+  return writeLotQuantities536_(source,[{lot,quantity}])[0];
+}
+
+function writeLotQuantities536_(source, changes) {
+  if (!changes.length) return [];
+  const sheets=new Map(source.getSheets().map(tab=>[tab.getSheetId(),tab]));
+  const plans=changes.map(({lot,quantity})=>{
+    const sheet=sheets.get(lot.sheetId);
+    if (!sheet) throw Error('庫存批次分頁不存在');
+    const row=lot.row+1,end=String.fromCharCode(66+lot.col),qtyColumn=String.fromCharCode(65+lot.col);
+    return {sheet,lot,quantity,data:sheetsRange536_(sheet.getName(),'A'+row+':'+end+row),qty:sheetsRange536_(sheet.getName(),qtyColumn+row)};
+  });
+  const values=Sheets.Spreadsheets.Values.batchGet(source.getId(),{ranges:plans.map(p=>p.data),valueRenderOption:'UNFORMATTED_VALUE'}).valueRanges;
+  const formulas=Sheets.Spreadsheets.Values.batchGet(source.getId(),{ranges:plans.map(p=>p.qty),valueRenderOption:'FORMULA'}).valueRanges;
+  return plans.map(({sheet,lot,quantity},i)=>{
+    const row=values[i].values?.[0]||[],raw=formulas[i].values?.[0]?.[0];
+    if ((lot.sku&&row[0]!==lot.sku)||(lot.key&&publicStockIdentity_(...row.slice(0,3))!==lot.key)||
+        stockExpiry536_(row[lot.col+1])!==lot.expiry||stockNumber_(row[lot.col])!==lot.qty) throw Error('庫存批次已變更，請重新整理');
+    if (typeof raw==='string'&&raw.startsWith('=')) throw Error('庫存批次的數量是公式，請先核對來源');
+    return writeRows_(sheet,lot.row,lot.col,[[quantity]]);
+  });
 }
 
 function listExpiryLots536() {
@@ -1012,6 +1050,7 @@ function receiveStockLot536(request) {
     if (qty + request.qty > 100000000) throw Error('庫存超過可用範圍');
     Sheets.Spreadsheets.batchUpdate({requests:[stockAppend_(stockTab,[[product.sku,product.brand,product.name,product.spec,request.qty,expiry||'']]),
       stockAppend_(eventTab,[[request.op,new Date().toISOString(),request.sku,'進貨批次',qty,qty+request.qty,request.reason,email]])]},src.getId());
+    invalidateStock536_();
     return true;
   } finally {lock.releaseLock();}
 }
@@ -1033,7 +1072,8 @@ function sweepExpiredStock536_() {
     if (props.getProperty('PRODUCTION_ADMIN_WRITES')!=='yes' || props.getProperty('V536_EXPIRY_SWEEP_DAY')===today) return;
     const book=orderBookForAdmin_(), config=adminStockConfig_();
     const {rows,ix}=publicStockCatalogRows_(props.getProperty('PRODUCT_SHEET_ID'));
-    const state=integratedStockState_(config,book,freshOrderHeaders536_(book).rows,rows,ix);
+    const fresh=freshOrderHeaders536_(book);
+    const state=integratedStockState_(config,book,fresh.rows,rows,ix,fresh);
     const requests=[], events=[], review=[];
     for (const pool of state.pools.values()) {
       for (const lot of pool.lots) {
@@ -1048,6 +1088,7 @@ function sweepExpiredStock536_() {
       const logs=stockTabForWrite_(state.source,OFFICIAL_STOCK_EVENTS_,OFFICIAL_EVENT_HEADER_);
       requests.push(stockAppend_(logs,events));
       Sheets.Spreadsheets.batchUpdate({requests},state.source.getId());
+      invalidateStock536_();
     }
     props.setProperty('V536_EXPIRY_SWEEP_DAY',today);
     if (review.length) console.error('待人工確認的過期批次：'+review.join('；'));

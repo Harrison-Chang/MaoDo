@@ -16,7 +16,7 @@ const header='訂單狀態|訂單編號|訂購日期時間|LINE暱稱|總件數|
 const head=[header],detail=[['訂單編號','商品編號','品牌','商品名稱','規格','數量','單價','小計']];
 const ledger=[['訂單編號','商品編號','保留數量','實庫存已扣帳'],['','','',false]];
 let id=14;
-const tabs={stock:[{name:'毛怪樂園',id:5,rows:quantities},{name:'官網共用庫存',id:6,rows:[['商品 SKU','庫存 SKU','基礎單位'],[skuB,skuA,8]]}],
+const tabs={stock:[{name:'目錄',id:11,rows:[['毛怪樂園']]},{name:'毛怪樂園',id:5,rows:quantities},{name:'官網共用庫存',id:6,rows:[['商品 SKU','庫存 SKU','基礎單位'],[skuB,skuA,8]]}],
   orders:[{name:'訂單總表',id:1,rows:head},{name:'訂單明細',id:2,rows:detail},{name:'官網訂單庫存保留',id:3,rows:ledger}],
   products:[{name:'網站同步',id:4,rows:[headers,...products]}]};
 const states=['待確認','待付款','已付款','備貨中','待出貨','已出貨','已完成','已取消'];
@@ -50,6 +50,7 @@ function valuesFor(db,address,format) {
     .map(r=>r.slice(col(start),col(last)+1))};
 }
 const sandbox={adminRows,console,
+  CacheService:{getScriptCache:()=>({remove(){}})},
   PropertiesService:{getScriptProperties:()=>({getProperty:key=>props.get(key),setProperty:(key,value)=>props.set(key,value)})},
   Session:{getActiveUser:()=>({getEmail:()=>signed})},LockService:{getScriptLock:()=>lock},
   SpreadsheetApp:{openById:book,flush(){},DataValidationCriteria:{VALUE_IN_LIST:1}},
