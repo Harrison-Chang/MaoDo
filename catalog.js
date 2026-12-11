@@ -144,6 +144,7 @@ async function doSync() {
     if (!response.ok) throw Error('商品資料無法讀取');
     const snapshot = await response.json(), next = validateSnapshot(snapshot);
     const oldCaps = capBySku;
+    sharedBySku=new Map((Array.isArray(stock?.shared)?stock.shared:[]).map(([sku,id,factor,available])=>[sku,{id,factor,available}]));
     capBySku = new Map(stock?.ok === true && stock.version === 1 && Array.isArray(stock.available) ? stock.available : []);
     const changed = snapshot.csv !== lastCSV || oldCaps.size !== capBySku.size ||
       [...capBySku].some(([sku, qty]) => oldCaps.get(sku) !== qty) || !loaded;
@@ -174,7 +175,7 @@ async function syncBrands(){try{const r=await fetch(brandSource+'&_='+Date.now()
 let cart=[];try{const saved=JSON.parse(localStorage.getItem('maodo-cart-v3')||'[]');if(Array.isArray(saved))cart=saved.filter(x=>x&&typeof x.key==='string'&&Number.isInteger(x.qty)&&x.qty>0&&x.qty<=999)}catch{}
 const legacyKeyOf=p=>JSON.stringify([p.brand,p.name,p.spec]);
 const keyOf=p=>'sku:'+p.id;
-let stockByKey = new Map(), capBySku = new Map();
+let stockByKey = new Map(), capBySku = new Map(), sharedBySku = new Map();
 
 function maxCartQuantity(product) {
   if (!loaded || !product || product.status !== '上架' || product.price === null) return 0;
@@ -182,9 +183,22 @@ function maxCartQuantity(product) {
   return Number.isSafeInteger(cap) && cap > 0 ? Math.min(999, cap) : 0;
 }
 
+function stockLimitedCartQuantity(product, currentQty) {
+  const cap=maxCartQuantity(product);
+  if (!cap) return 0;
+  const pool=sharedBySku.get(product.id);
+  if (!pool || !Number.isSafeInteger(pool.factor)||pool.factor<1||!Number.isSafeInteger(pool.available)) return cap;
+  let remaining=pool.available+currentQty*pool.factor;
+  for (const item of cart) {
+    const member=stockByKey.get(item.key), link=sharedBySku.get(member?.id);
+    if (link?.id===pool.id) remaining-=item.qty*link.factor;
+  }
+  return Math.max(0,Math.min(cap,Math.floor(remaining/pool.factor)));
+}
+
 function cartAllowance(key) {
   const current = cart.find(item => item.key === key)?.qty || 0;
-  return Math.max(0, maxCartQuantity(stockByKey.get(key)) - current);
+  return Math.max(0, stockLimitedCartQuantity(stockByKey.get(key),current) - current);
 }
 
 function watchStock(dialog, refresh) {
@@ -225,7 +239,7 @@ function drawCart() {
   for (const item of cart) {
     const product = stockByKey.get(item.key);
     const orderable = loaded && product?.status === '上架' && product.price !== null;
-    const limit = maxCartQuantity(product);
+    const limit = stockLimitedCartQuantity(product, item.qty);
     valid = valid && item.qty <= limit;
     count += item.qty;
     const row = node('div', undefined, 'cartRow');
@@ -267,7 +281,7 @@ if(pendingOrder){$('nickname').value=pendingOrder.nickname;$('orderStatus').text
 $('nickname').oninput=drawCart;
 $('cartOpen').onclick=()=>{drawCart();$('cartDialog').showModal();sync()};
 $('cartClose').onclick=()=>{if(!sending)$('cartDialog').close()};$('cartDialog').addEventListener('cancel',e=>{if(sending)e.preventDefault()});
-$('submitOrder').onclick=async()=>{if(sending)return;sending=true;drawCart();$('orderStatus').textContent='正在確認訂單…';try{if(!pendingOrder){await sync();const nickname=$('nickname').value.trim();if(!loaded||!nickname||!cart.length)throw Error('請確認商品及 LINE 暱稱');const items=cart.map(item=>{const product=stockByKey.get(item.key);if(item.qty>maxCartQuantity(product))throw Error('可售庫存不足或尚待確認，請調整購物車');return {key:item.key,qty:item.qty,price:product.price}});pendingOrder={requestId:crypto.randomUUID(),nickname,items};try{sessionStorage.setItem('maodo-pending-order',JSON.stringify(pendingOrder))}catch{pendingOrder=null;throw Error('瀏覽器無法保存送單識別碼，請允許工作階段儲存')}}const response=await fetch(orderEndpoint,{method:'POST',body:JSON.stringify(pendingOrder),headers:{'Content-Type':'text/plain;charset=UTF-8'},credentials:'omit',redirect:'follow',signal:AbortSignal.timeout(45000)});if(!response.ok)throw Error('連線異常，請重試原訂單');const result=await response.json();if(result.ok!==true){if(typeof result.message==='string'&&!result.message.includes('暫時無法送單')){pendingOrder=null;sessionStorage.removeItem('maodo-pending-order');await sync()}throw Error(result.message||'送單尚未確認')}if(!/^MD\d{8}-\d+$/.test(result.orderNo)||!Number.isFinite(result.total)||!Number.isInteger(result.count))throw Error('回應尚未確認，請重試原訂單');$('receiptNo').textContent=result.orderNo;$('receiptInfo').textContent=result.date+'｜共 '+result.count+' 件｜商品合計 NT$ '+result.total.toLocaleString('zh-TW');$('receiptStatus').textContent='';try{sessionStorage.setItem('maodo-last-receipt',JSON.stringify(result))}catch{}pendingOrder=null;sessionStorage.removeItem('maodo-pending-order');cart=[];saveCart();$('nickname').value='';$('orderStatus').textContent='';$('cartDialog').close();$('receipt').showModal()}catch(e){$('orderStatus').textContent=pendingOrder?'尚未確認是否成功，請按重試確認原訂單，不要重新下單。':e.message||'請稍後重試'}finally{sending=false;drawCart()}};
+$('submitOrder').onclick=async()=>{if(sending)return;sending=true;drawCart();$('orderStatus').textContent='正在確認訂單…';try{if(!pendingOrder){await sync();const nickname=$('nickname').value.trim();if(!loaded||!nickname||!cart.length)throw Error('請確認商品及 LINE 暱稱');const items=cart.map(item=>{const product=stockByKey.get(item.key);if(item.qty>stockLimitedCartQuantity(product,item.qty))throw Error('可售庫存不足或尚待確認，請調整購物車');return {key:item.key,qty:item.qty,price:product.price}});pendingOrder={requestId:crypto.randomUUID(),nickname,items};try{sessionStorage.setItem('maodo-pending-order',JSON.stringify(pendingOrder))}catch{pendingOrder=null;throw Error('瀏覽器無法保存送單識別碼，請允許工作階段儲存')}}const response=await fetch(orderEndpoint,{method:'POST',body:JSON.stringify(pendingOrder),headers:{'Content-Type':'text/plain;charset=UTF-8'},credentials:'omit',redirect:'follow',signal:AbortSignal.timeout(45000)});if(!response.ok)throw Error('連線異常，請重試原訂單');const result=await response.json();if(result.ok!==true){if(typeof result.message==='string'&&!result.message.includes('暫時無法送單')){pendingOrder=null;sessionStorage.removeItem('maodo-pending-order');await sync()}throw Error(result.message||'送單尚未確認')}if(!/^MD\d{8}-\d+$/.test(result.orderNo)||!Number.isFinite(result.total)||!Number.isInteger(result.count))throw Error('回應尚未確認，請重試原訂單');$('receiptNo').textContent=result.orderNo;$('receiptInfo').textContent=result.date+'｜共 '+result.count+' 件｜商品合計 NT$ '+result.total.toLocaleString('zh-TW');$('receiptStatus').textContent='';try{sessionStorage.setItem('maodo-last-receipt',JSON.stringify(result))}catch{}pendingOrder=null;sessionStorage.removeItem('maodo-pending-order');cart=[];saveCart();$('nickname').value='';$('orderStatus').textContent='';$('cartDialog').close();$('receipt').showModal()}catch(e){$('orderStatus').textContent=pendingOrder?'尚未確認是否成功，請按重試確認原訂單，不要重新下單。':e.message||'請稍後重試'}finally{sending=false;drawCart()}};
 $('copyNo').onclick=async()=>{try{await navigator.clipboard.writeText($('receiptNo').textContent);$('receiptStatus').textContent='已複製單號'}catch{$('receiptStatus').textContent='請手動複製單號或截圖'}};$('receiptClose').onclick=()=>$('receipt').close();
 restoreSnapshot();drawCart();sync();syncBrands();setInterval(()=>{if(!document.hidden)sync()},15000);setInterval(()=>{if(!document.hidden)syncBrands()},15000);document.addEventListener('visibilitychange',()=>{if(!document.hidden){sync();syncBrands()}});
 
