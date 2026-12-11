@@ -21,7 +21,7 @@ const tabs={stock:[{name:'毛怪樂園',id:5,rows:quantities},{name:'官網共�
   products:[{name:'網站同步',id:4,rows:[headers,...products]}]};
 const states=['待確認','待付款','已付款','備貨中','待出貨','已出貨','已完成','已取消'];
 function sheet(t) {
-  return {getName:()=>t.name,getSheetId:()=>t.id,getLastRow:()=>t.rows.length,
+  return {getName:()=>t.name,getSheetId:()=>t.id,getLastRow:()=>t.name==='訂單總表'||t.name==='官網訂單庫存保留'?1:t.rows.length,
     getDataRange:()=>({getDisplayValues:()=>t.rows.map(r=>r.map(c=>String(c??'')))}),
     getRange(r,c,n=1,m=1){
       const values=()=>Array.from({length:n},(_,i)=>Array.from({length:m},(_,j)=>t.rows[r-1+i]?.[c-1+j]??''));
@@ -39,6 +39,16 @@ const now=()=>new Date('2026-12-11T08:35:00Z');
 const props=new Map([['ADMIN_EMAILS','admin@example.test'],['PRODUCTION_ADMIN_WRITES','yes'],['PUBLIC_STOCK_SHEET_ID','stock'],['ORDER_SHEET_ID','orders'],['PRODUCT_SHEET_ID','products']]);
 let signed='admin@example.test',failOrderCommit=false,stockWrites=0,orderWrites=0;
 const lock={held:false,waitLock(){assert.equal(this.held,false);this.held=true;},releaseLock(){this.held=false;}};
+function valuesFor(db,address,format) {
+  const [,name,start,end]=/^'(.+)'!([A-Z]\d*)(?::([A-Z]\d*))?$/.exec(address)||[];
+  if (name==='目錄') return {values:[['毛怪樂園']]};
+  const table=tabs[db].find(t=>t.name===name);
+  assert.ok(table,db+': '+address);
+  const row=cell=>Number(cell.slice(1))||null, col=cell=>cell.charCodeAt(0)-65;
+  const last=end||start;
+  return {values:table.rows.slice((row(start)||1)-1,row(last)||table.rows.length)
+    .map(r=>r.slice(col(start),col(last)+1))};
+}
 const sandbox={adminRows,console,
   PropertiesService:{getScriptProperties:()=>({getProperty:key=>props.get(key),setProperty:(key,value)=>props.set(key,value)})},
   Session:{getActiveUser:()=>({getEmail:()=>signed})},LockService:{getScriptLock:()=>lock},
@@ -46,7 +56,7 @@ const sandbox={adminRows,console,
   Utilities:{base64EncodeWebSafe:x=>x,computeDigest:(_,x)=>x,DigestAlgorithm:{SHA_256:''},
     formatDate:(_,__,p)=>p==='yyyyMMdd'?'20261211':p==='yyyy-MM-dd'?today:'2026/12/11 16:35:00',
     getUuid:()=>`00000000-0000-4000-8000-000000000028`},
-  Sheets:{Spreadsheets:{Values:{get:()=>({values:[['毛怪樂園']]}),batchGet:()=>({valueRanges:[{values:quantities}]})},
+  Sheets:{Spreadsheets:{Values:{get:(db,r,opts)=>valuesFor(db,r,opts?.valueRenderOption),batchGet:(db,{ranges,valueRenderOption})=>({valueRanges:ranges.map(r=>valuesFor(db,r,valueRenderOption))})},
     batchUpdate({requests},database){
       assert.equal(lock.held,true);
       if(database==='orders'&&failOrderCommit){failOrderCommit=false;throw Error('simulated failure between workbooks');}
