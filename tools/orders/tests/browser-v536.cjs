@@ -7,6 +7,8 @@ const assert=require('node:assert/strict');
 const admin=fs.readFileSync('tools/orders/Admin.html','utf8');
 const mock=`<script>
   const calls=[];
+  let settings={email:'owner@example.test',version:'正式後台 V537',writable:true,
+    adminManagement:{emails:['owner@example.test','existing@example.test']}};
   const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Taipei'}).format(new Date());
   const rows=[{sku:'M01-0001',brand:'毛怪樂園',name:'花生殼貓砂',spec:'箱裝8入',quantity:12,expiry:'',expired:false,invalid:false},
    {sku:'M01-0002',brand:'毛怪樂園',name:'效期批次',spec:'單包',quantity:1,expiry:today,expired:false,invalid:false},
@@ -14,8 +16,13 @@ const mock=`<script>
   function runner(ok=()=>{}, fail=()=>{}) {return new Proxy({}, {get(_, name){
     if(name==='withSuccessHandler')return fn=>runner(fn,fail);if(name==='withFailureHandler')return fn=>runner(ok,fn);
     return (...args)=>queueMicrotask(()=>{
-      if(name==='inventoryVersion53591')return ok('正式後台 V536');
-      if(name==='adminSettings')return ok({writable:true});
+      if(name==='inventoryVersion53591')return ok('正式後台 V537');
+      if(name==='adminSettings')return ok(settings);
+      if(name==='addAdminAccount'){
+        calls.push({name,args});
+        settings.adminManagement.emails.push(args[0]);
+        return ok({added:true,emails:settings.adminManagement.emails});
+      }
       if(name==='publicStorefrontUrl')return ok('https://example.test/');
       if(name==='catalogMeta')return ok({brands:[{tab:'CAT',brand:'貓糧'},{tab:'DOG',brand:'狗-乾糧'}],categories:['用品類']});
       if(name==='listExpiryLots536')return ok(rows);
@@ -48,6 +55,23 @@ const checks=`<script>window.addEventListener('load',async()=>{try{
   const [sku,qty,expiry,reason]=receive.querySelectorAll('input');sku.value='M01-0001';qty.value='2';reason.value='隔離測試';
   tap(receive,'儲存');await tick();
   ok(calls[0]?.name==='receiveStockLot536'&&calls[0].args[0].expiry===''&&calls[0].args[0].qty===2,'undated receipt payload');
+  show(6);await tick();
+  const form=document.querySelector('#view form');
+  ok(form&&document.querySelector('#view').textContent.includes('existing@example.test'),'owner settings list');
+  form.querySelector('input').value='existing@example.test';
+  form.requestSubmit();await tick();
+  ok(!document.querySelector('dialog[open]')&&calls.length===1,'duplicate stays local');
+  form.querySelector('input').value='NEW@example.test';
+  form.requestSubmit();await tick();
+  const confirmation=document.querySelector('dialog[open]');
+  ok(confirmation?.textContent.includes('new@example.test'),'confirmation identifies account');
+  tap(confirmation,'確認');await tick();await tick();
+  ok(calls[1]?.name==='addAdminAccount'&&calls[1].args[0]==='new@example.test','confirmed account RPC');
+  ok(document.querySelector('#view').textContent.includes('new@example.test'),'updated list');
+  settings={...settings,writable:false};show(6);await tick();
+  ok(!document.querySelector('#view form')&&document.querySelector('#view').textContent.includes('唯讀驗收'),'read-only setting');
+  settings={...settings,writable:true,adminManagement:null};show(6);await tick();
+  ok(!document.querySelector('#view form')&&!document.querySelector('#view').textContent.includes('existing@example.test'),'staff settings hide list');
   ok(!document.body.dataset.alert,'version check');
   document.body.dataset.result='PASS';
 }catch(error){document.body.dataset.result='FAIL '+error.message}});</script>`;

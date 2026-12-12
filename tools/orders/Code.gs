@@ -303,9 +303,12 @@ function setupPublicStock() {
 }
 
 
+function configuredAdminEmails_(settings) {
+  return (settings.getProperty('ADMIN_EMAILS') || '').split(',').map(value => value.trim().toLowerCase()).filter(Boolean);
+}
+
 function requireAdmin_() {
-  const settings = PropertiesService.getScriptProperties();
-  const allowed = (settings.getProperty('ADMIN_EMAILS') || '').split(',').map(value => value.trim().toLowerCase()).filter(Boolean);
+  const allowed = configuredAdminEmails_(PropertiesService.getScriptProperties());
   const email = (Session.getActiveUser().getEmail() || '').trim().toLowerCase();
   if (!email || !allowed.includes(email)) throw Error('未授權或無法確認 Google 帳號');
   return email;
@@ -319,11 +322,48 @@ function requireAdminWrites_() {
   return email;
 }
 
-function inventoryVersion53591() { requireAdmin_(); return '正式後台 V536'; }
+const ADMIN_RELEASE_VERSION_ = '正式後台 V537';
+
+function inventoryVersion53591() { requireAdmin_(); return ADMIN_RELEASE_VERSION_; }
 function adminSettings() {
-  return {email: requireAdmin_(), version: '正式後台 V536',
-    writable: PropertiesService.getScriptProperties().getProperty('PRODUCTION_ADMIN_WRITES') === 'yes',
-    archive: PropertiesService.getScriptProperties().getProperty('ORDER_ARCHIVE_ENABLED') === 'yes'};
+  const email = requireAdmin_();
+  const settings = PropertiesService.getScriptProperties();
+  const owner = (settings.getProperty('ADMIN_MANAGEMENT_OWNER_EMAIL') || '').trim().toLowerCase();
+  const isOwner = email === owner;
+  return {
+    email, version: ADMIN_RELEASE_VERSION_,
+    writable: settings.getProperty('PRODUCTION_ADMIN_WRITES') === 'yes',
+    archive: settings.getProperty('ORDER_ARCHIVE_ENABLED') === 'yes',
+    adminManagement: isOwner ? {emails: [...new Set(configuredAdminEmails_(settings))]} : null
+  };
+}
+
+function addAdminAccount(email) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const caller = requireAdminWrites_();
+    const settings = PropertiesService.getScriptProperties();
+    const owner = (settings.getProperty('ADMIN_MANAGEMENT_OWNER_EMAIL') || '').trim().toLowerCase();
+    if (caller !== owner) throw Error('僅管理中心擁有者可以新增管理員');
+
+    const address = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    const validEmail = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i;
+    if (address.length > 254 || !validEmail.test(address) || address.startsWith('.') ||
+        address.includes('.@') || address.includes('..') || address.indexOf('@') > 64) {
+      throw Error('請輸入有效的 Google 帳號電子郵件');
+    }
+
+    const emails = [...new Set(configuredAdminEmails_(settings))];
+    if (emails.includes(address)) return {added: false, emails};
+    emails.push(address);
+    const updated = emails.join(',');
+    if (updated.length > 8500) throw Error('管理員清單已達容量上限');
+    settings.setProperty('ADMIN_EMAILS', updated);
+    return {added: true, emails};
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 
