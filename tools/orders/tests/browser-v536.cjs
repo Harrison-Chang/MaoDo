@@ -14,7 +14,7 @@ const mock=`<script>
   function runner(ok=()=>{}, fail=()=>{}) {return new Proxy({}, {get(_, name){
     if(name==='withSuccessHandler')return fn=>runner(fn,fail);if(name==='withFailureHandler')return fn=>runner(ok,fn);
     return (...args)=>queueMicrotask(()=>{
-      if(name==='inventoryVersion53591')return ok('正式後台 V536');
+      if(name==='inventoryVersion53591')return ok('正式後台 V537');
       if(name==='adminSettings')return ok({writable:true});
       if(name==='publicStorefrontUrl')return ok('https://example.test/');
       if(name==='catalogMeta')return ok({brands:[{tab:'CAT',brand:'貓糧'},{tab:'DOG',brand:'狗-乾糧'}],categories:['用品類']});
@@ -73,11 +73,13 @@ const csv=[['商品編號','品牌','大分類','商品名稱','上架狀態','�
   ['M01-0003','毛怪樂園','用品類','待盤點','上架','8入',80,'','',3,'','']].map(row=>row.join(',')).join('\n');
 const salesMock=`<script>
 localStorage.clear();sessionStorage.clear();
-const csv=${JSON.stringify(csv)};
+let productCsv=${JSON.stringify(csv)};
+let snapshotTime=Date.now();
+let stockAnswer={ok:true,version:1,available:[['M01-0001',17],['M01-0002',2],['M01-0003',null]],shared:[['M01-0001','A',1,17],['M01-0002','A',8,17]]};
 window.fetch=async(url,options)=>{
  if(options?.method==='POST')throw Error('Fixture forbids live requests');
- if(url.includes('stock=1'))return {ok:true,json:async()=>({ok:true,version:1,available:[['M01-0001',17],['M01-0002',2],['M01-0003',null]],shared:[['M01-0001','A',1,17],['M01-0002','A',8,17]]})};
- if(url.includes('script.google.com'))return {ok:true,json:async()=>({ok:true,version:45,readAt:Date.now(),count:3,csv})};
+ if(url.includes('stock=1'))return {ok:!!stockAnswer,json:async()=>stockAnswer};
+ if(url.includes('script.google.com'))return {ok:true,json:async()=>({ok:true,version:45,readAt:++snapshotTime,count:3,csv:productCsv})};
  return {ok:false};
 };</script>`;
 const salesCheck=`<script>window.addEventListener('load',async()=>{try{
@@ -93,6 +95,29 @@ const salesCheck=`<script>window.addEventListener('load',async()=>{try{
  card('同庫單包').querySelector('.purchase button').click();
  const single=document.querySelector('dialog[open]').querySelector('input');
  requireValue(single.max==='1','two boxes leave precisely one unit');
+ document.querySelector('dialog[open]').close();
+ document.getElementById('nickname').value='隔離購物測試';
+ drawCart();
+ requireValue(!document.getElementById('submitOrder').disabled,'valid basket is ready');
+ const originalCsv=productCsv, originalStock=stockAnswer;
+ productCsv=productCsv.replace('同庫箱裝,上架,8入,80','同庫箱裝,下架,8入,80');
+ stockAnswer={...stockAnswer,available:[['M01-0001',7],['M01-0002',0],['M01-0003',null]],shared:[['M01-0001','A',1,7],['M01-0002','A',8,7]]};
+ await sync();
+ requireValue(card('同庫箱裝').querySelector('.purchase button').disabled,'updated product can no longer be bought');
+ requireValue(document.getElementById('submitOrder').disabled,'outdated cart cannot be submitted');
+ requireValue(document.getElementById('cartCount').textContent==='2','existing basket is retained after status change');
+ productCsv=originalCsv.replace('同庫箱裝,上架,8入,80','同庫箱裝,上架,8入,85');
+ stockAnswer=originalStock;
+ await sync();
+ requireValue(document.getElementById('cartTotal').textContent.includes('170'),'cart uses synchronized product price');
+ requireValue(!document.getElementById('submitOrder').disabled,'replenished stock becomes orderable again');
+ stockAnswer=null;
+ await sync();
+ requireValue(document.getElementById('submitOrder').disabled,'stock data failure blocks checkout');
+ requireValue(document.getElementById('cartCount').textContent==='2','stock failure retains the basket');
+ stockAnswer=originalStock;
+ await sync();
+ requireValue(!document.getElementById('submitOrder').disabled,'fresh stock recovery resumes checkout');
  document.body.dataset.result='PASS';
 }catch(error){document.body.dataset.result='FAIL '+error.message}});</script>`;
 const publicHtml=fs.readFileSync('index.html','utf8').replace(/<script[^>]*src="catalog\.js[^>]*><\/script>/,'');

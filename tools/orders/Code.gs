@@ -319,9 +319,9 @@ function requireAdminWrites_() {
   return email;
 }
 
-function inventoryVersion53591() { requireAdmin_(); return '正式後台 V536'; }
+function inventoryVersion53591() { requireAdmin_(); return '正式後台 V537'; }
 function adminSettings() {
-  return {email: requireAdmin_(), version: '正式後台 V536',
+  return {email: requireAdmin_(), version: '正式後台 V537',
     writable: PropertiesService.getScriptProperties().getProperty('PRODUCTION_ADMIN_WRITES') === 'yes',
     archive: PropertiesService.getScriptProperties().getProperty('ORDER_ARCHIVE_ENABLED') === 'yes'};
 }

@@ -146,3 +146,13 @@ assert.equal(adjust(batch),true);
 assert.equal(stockWrites,4);
 assert.throws(()=>adjust([{...batch[0],qty:13,op:opFor(104)}]),/庫存已更新/);
 console.log('PASS: reservation, cancellation, shared stock, FEFO, undated lots, expiry sweep, missing quantities, batch inventory, retry and access controls.');
+
+assert.equal(run('inventoryVersion53591()'), '正式後台 V537');
+assert.equal(run('typeof addAdminAccount'), 'undefined');
+assert.equal(run('adminSettings().adminManagement'), undefined);
+props.set('ADMIN_EMAILS', 'admin@example.test,second@example.test');
+signed = 'second@example.test';
+assert.equal(run('adminSettings().email'), signed);
+signed = 'unlisted@example.test';
+assert.throws(() => run('adminSettings()'), /未授權/);
+console.log('PASS: both configured accounts, unauthorized account rejection, and no administrator enrollment.');
