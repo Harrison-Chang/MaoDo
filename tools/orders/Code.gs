@@ -71,6 +71,7 @@ function checkSetup(){const p=PropertiesService.getScriptProperties();const a=Sp
 
  // V4.1: archive orphan detail rows before removing them, under the order lock.
 function installOrderCleanup(){
+ requireAdminWrites_();
  const id=PropertiesService.getScriptProperties().getProperty('ORDER_SHEET_ID');
  const book=SpreadsheetApp.openById(id);
  const lock=LockService.getScriptLock();lock.waitLock(20000);
@@ -142,7 +143,11 @@ function orderCleanupTimer(){
   cleanupOrphanDetails_();
   try {sweepExpiredStock536_();} catch (error) {console.error(error.message);}
 }
-function syncOrdersNow(){cleanupOrphanDetails_();SpreadsheetApp.getActiveSpreadsheet().toast('同步完成，請查看明細','MaoDo')}
+function syncOrdersNow(){
+ requireAdminWrites_();
+ cleanupOrphanDetails_();
+ SpreadsheetApp.getActiveSpreadsheet().toast('同步完成，請查看明細','MaoDo');
+}
 function showOrderSyncTime(){SpreadsheetApp.getUi().alert('最後成功核對：'+(PropertiesService.getScriptProperties().getProperty('ORDER_SYNC_LAST')||'尚未核對'))}
 function checkOrderConsistency(){
  const lock=LockService.getScriptLock();lock.waitLock(20000);let msg;
@@ -155,7 +160,12 @@ function isOrderHead_(s){return s.getName()==='訂單總表'||/^歷史\(\d+\/\d{
 function orderHeads_(b){return b.getSheets().filter(isOrderHead_)}
 function orderRows_(s){if(s.getRange(1,1,1,12).getDisplayValues()[0].join('|')!==ORDER_HEADER_)throw Error('Order schema mismatch: '+s.getName());return s.getLastRow()>1?s.getRange(2,1,s.getLastRow()-1,12).getValues():[]}
 function periodName_(no){const m=/^MD(\d{4})(\d{2})\d{2}-\d+$/.exec(String(no));if(!m||+m[2]<1||+m[2]>12)throw Error('Invalid order period');const a=Math.floor((+m[2]-1)/2)*2+1;return '歷史('+ (+m[1]-1911)+'/'+String(a).padStart(2,'0')+'-'+String(a+1).padStart(2,'0')+')'}
-function enableOrderArchive(){PropertiesService.getScriptProperties().setProperty('ORDER_ARCHIVE_ENABLED','yes');cleanupOrphanDetails_();console.log('MaoDo archive enabled')}
+function enableOrderArchive(){
+ requireAdminWrites_();
+ PropertiesService.getScriptProperties().setProperty('ORDER_ARCHIVE_ENABLED','yes');
+ cleanupOrphanDetails_();
+ console.log('MaoDo archive enabled');
+}
 function archiveMoves_(b,sources){
  const requests=[],moves=[],next=new Map(),destinations=new Map(sources.map(s=>[s.getName(),s]));
  for(const s of sources){orderRows_(s).forEach((r,i)=>{if(!r[1])return;const closed=['已完成','已取消'].includes(r[0]);const target=closed?periodName_(r[1]):'訂單總表';if(target!==s.getName())moves.push({s,r,i:i+1,target})})}
