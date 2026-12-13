@@ -9,7 +9,8 @@ function qa537SyncClient_(run) {
       return qa537Book_(id);
     },
     flush: () => SpreadsheetApp.flush(),
-    DataValidationCriteria: SpreadsheetApp.DataValidationCriteria
+    DataValidationCriteria: SpreadsheetApp.DataValidationCriteria,
+    CopyPasteType: SpreadsheetApp.CopyPasteType
   };
   const settings = qa537Props_();
   const prefix = 'V537_SYNC_' + run.orderId + '_';
@@ -123,13 +124,22 @@ function continueV537SyncAcceptance() {
         qa537Assert_(qa537Cap_(client,item.id)===pool.qty-pool.held, '前台可售量和後台盤點不一致');
       }
       const orderBook=qa537Book_(run.orderId);
-      const heads=Sheets.Spreadsheets.Values.get(run.orderId,"'訂單總表'!A:B").values;
-      run.syncClosed=heads.filter(row=>row[0]==='已取消'||row[0]==='已完成').map(row=>row[1]);
-      qa537Assert_(run.syncClosed.length>=2, '隔離訂單缺少已完成和取消樣本');
+      const head=orderBook.getSheetByName('訂單總表');
+      const detail=orderBook.getSheetByName('訂單明細');
+      const heads=head.getDataRange().getDisplayValues();
+      const ids=['MD20990101-901','MD20990101-902'];
       if (!orderBook.getSheetByName('明細刪除備份')) {
         qa537Table_(orderBook,'明細刪除備份',[['備份時間','訂單編號','商品編號','品牌','商品名稱','規格','數量','單價','小計']]);
-        SpreadsheetApp.flush();
       }
+      for (const [index,id] of ids.entries()) {
+        const sample=[id,'QA537_A_','QA','結案驗收','QA',1,10,10];
+        if (!heads.some(row=>row[1]===id)) head.appendRow([index===0?'已完成':'已取消',id,new Date(),'QA ONLY',1,10,0,10,'測試','','','']);
+        if (index===0 && !detail.getDataRange().getDisplayValues().some(row=>row[0]===id)) detail.appendRow(sample);
+        const backup=orderBook.getSheetByName('明細刪除備份');
+        if (index===1 && !backup.getDataRange().getDisplayValues().some(row=>row[1]===id)) backup.appendRow([new Date(),...sample]);
+      }
+      run.syncClosed=ids;
+      SpreadsheetApp.flush();
       run.syncStage='runArchive';
       break;
     }
