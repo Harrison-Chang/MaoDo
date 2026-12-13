@@ -30,7 +30,11 @@ const mock=`<script>
   function tap(parent,label){const b=[...parent.querySelectorAll('button')].find(x=>x.textContent===label);ok(b&&!b.disabled,'missing button '+label);b.click();}
 </script>`;
 const checks=`<script>window.addEventListener('load',async()=>{try{
-  await tick();show(1);
+  await tick();
+  ok(document.querySelector('#view').textContent.includes('即期商品｜1'),'dashboard uses stock dates');
+  ok(document.querySelector('#view').textContent.includes('已過期｜1'),'dashboard includes expired lots');
+  ok(productDates({id:'M01-0002'})==='2020-01-01、'+today,'all lot dates remain visible');
+  show(1);
   const buttons=[...document.querySelectorAll('#view [data-product-add]')];
   ok(buttons.map(b=>b.textContent).join('|')==='＋ 新增商品|批次新增商品','product buttons order');
   buttons[1].click();await tick();
