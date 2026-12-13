@@ -619,7 +619,7 @@ function readPhysicalRows_(book) {
     for (const [j,[brand,name,spec,qty,expiry]] of rows.entries()) {
       if (!brand || !name) continue;
       const key=publicStockIdentity_(brand,name,spec);
-      const lot={sheetId:sheetIds.get(names[i]),row:j+1,col:3,qty:stockNumber_(qty),expiry:stockExpiry536_(expiry),key};
+      const lot={sheetId:sheetIds.get(names[i]),row:j+1,col:3,qty:stockNumber_(qty),expiry:stockExpiry536_(expiry),key,brand,name,spec:spec||''};
       if (!matches.has(key)) matches.set(key,[]);
       matches.get(key).push(lot);
     }
@@ -696,7 +696,7 @@ function integratedStockState_(config, orders, orderRows, catalogueRows, ix, fre
     if (pool.qty!==null) pool.available=Math.max(0,pool.qty-pool.held);
     pool.revision=poolRevision536_(pool,today);
   }
-  return {source,ledger,reserved,stopped,manual,products,pools,links};
+  return {source,ledger,reserved,stopped,manual,products,pools,links,physical};
 }
 
 function productionStockForAdmin_() {
@@ -728,7 +728,7 @@ function stockCatalog5344() {
     return {...p,sku:p.id,link,manualStop,status,rawStatus:p.status};
   });
   const pending=products.filter(p=>!p.link).map(p=>[p.brand,p.name,p.spec,'','尚未盤點']);
-  return {products,stocks,links:[...links.values()],logs,pending,duplicateSku:0};
+  return {products,stocks,links:[...links.values()],logs,pending,duplicateSku:0,expiryLots:expiryRows_(state)};
 }
 
 function listProducts5344() { return listProductsRaw534_(); }
@@ -1032,12 +1032,31 @@ function writeLotQuantities536_(source, changes) {
 function listExpiryLots536() {
   requireAdmin_();
   const {state}=productionStockForAdmin_();
+  return expiryRows_(state);
+}
+
+function expiryRows_(state) {
   const today=stockToday536_();
-  return [...state.pools.values()].flatMap(pool=>pool.lots.map(lot=>{
-    const product=state.products.get(pool.id);
-    return {sku:pool.id,brand:product.brand,name:product.name,spec:product.spec,quantity:lot.qty,
-      expiry:lot.expiry??'',invalid:lot.expiry===undefined,expired:!!lot.expiry&&lot.expiry<today};
-  }));
+  const rows=[];
+  const linked=new Set();
+  function add(lot,sku,brand,name,spec) {
+    rows.push({sku,brand,name,spec,quantity:lot.qty,expiry:lot.expiry??'',
+      invalid:lot.expiry===undefined,expired:!!lot.expiry&&lot.expiry<today});
+  }
+  for (const pool of state.pools.values()) {
+    const {brand,name,spec}=state.products.get(pool.id);
+    for (const lot of pool.lots) {
+      linked.add(lot);
+      add(lot,pool.id,brand,name,spec);
+    }
+  }
+  // Keep unlinked dated rows visible without allocating their stock to any SKU.
+  for (const lots of state.physical.values()) {
+    for (const lot of lots) {
+      if (!linked.has(lot) && lot.expiry!==null) add(lot,'',lot.brand,lot.name,lot.spec);
+    }
+  }
+  return rows.sort((a,b)=>(a.expiry||'9999-12-31').localeCompare(b.expiry||'9999-12-31'));
 }
 
 function receiveStockLot536(request) {
