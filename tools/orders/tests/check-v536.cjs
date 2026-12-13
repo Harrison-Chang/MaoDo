@@ -155,4 +155,14 @@ signed = 'second@example.test';
 assert.equal(run('adminSettings().email'), signed);
 signed = 'unlisted@example.test';
 assert.throws(() => run('adminSettings()'), /未授權/);
+for (const action of ['installOrderCleanup()', 'syncOrdersNow()', 'enableOrderArchive()', 'archiveNow()']) {
+  signed = 'unlisted@example.test';
+  props.set('PRODUCTION_ADMIN_WRITES', 'yes');
+  assert.throws(() => run(action), /未授權/);
+  props.delete('PRODUCTION_ADMIN_WRITES');
+  for (signed of ['admin@example.test', 'second@example.test']) {
+    assert.throws(() => run(action), /驗收模式/);
+  }
+}
+console.log('PASS: manual maintenance requires an authorized writer.');
 console.log('PASS: both configured accounts, unauthorized account rejection, and no administrator enrollment.');
