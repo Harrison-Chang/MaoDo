@@ -131,10 +131,10 @@ function detail(product) {
   body.replaceChildren(photo(product), information, gallery, buy);
   dialog.showModal();
   dialog.scrollTop = 0;
-  loadDetailGallery(product, gallery);
+  loadDetailGallery(product, gallery, information);
 }
 
-async function loadDetailGallery(product, gallery) {
+async function loadDetailGallery(product, gallery, information) {
   const keys = [...new Set((product.variants || [product]).map(item => item.id))].slice(0, 60);
   try {
     const params = new URLSearchParams({gallery:'1', sku:keys.join(',')});
@@ -142,8 +142,14 @@ async function loadDetailGallery(product, gallery) {
     if (!response.ok || !gallery.isConnected) return;
     const result = await response.json();
     if (!gallery.isConnected || !result.ok || !Array.isArray(result.images)) return;
+    if (typeof result.description === 'string' && result.description.trim()) {
+      const description = node('p', result.description, 'detailDescription');
+      const previous = information.querySelector('.detailDescription');
+      if (previous) previous.replaceWith(description);
+      else information.append(description);
+    }
     const grid = node('div', undefined, 'detailGalleryGrid');
-    for (const item of result.images.slice(0, 24)) {
+    for (const item of result.images.slice(0, 10)) {
       if (typeof item?.url !== 'string' || typeof item.caption !== 'string') continue;
       let url;
       try { url = new URL(item.url); } catch { continue; }
