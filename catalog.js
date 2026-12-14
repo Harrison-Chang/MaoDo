@@ -3,7 +3,7 @@ let products=[], loaded=false, busy=false, directory=null, brandLogos=new Map();
 const brandSource="https://docs.google.com/spreadsheets/d/e/2PACX-1vRsS2aYqvJI6mtE0hCYdm2D_smoGsvTLABzYKXD6iyeO67MRJUqJsnAuf-ok_BiFBqEeXU0DOHRDnc3/pub?gid=1120580953&single=true&output=csv";
 function node(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e}
 function photo(p,cover=mediaCover(p),eager=false){const logo=brandLogos.get(p.brand)||brandLogos.get(p.brand.replace(/^狗-/,'') )||'';const candidates=[cover,p.image,p.status==='上架'?logo:''].filter(Boolean);const placeholder=()=>node('div','無商品圖片','photo');const e=node('img',undefined,'photo');e.alt=p.name;e.referrerPolicy='no-referrer';e.loading=eager?'eager':'lazy';function next(){while(candidates.length){try{const u=new URL(candidates.shift(),location.href);if(['http:','https:'].includes(u.protocol)){e.src=u.href;return true}}catch{}}return false}e.onerror=()=>{if(!next())e.replaceWith(placeholder())};return next()?e:placeholder()}
-function options(id,values,ordered=false){const el=$(id),old=el.value;el.replaceChildren(new Option('全部',''));(ordered?[...new Set(values.filter(Boolean))]:[...new Set(values.filter(Boolean))].sort((a,b)=>a.localeCompare(b,'zh-Hant'))).forEach(v=>el.add(new Option(v,v)));if([...el.options].some(o=>o.value===old))el.value=old}
+function options(id,values,ordered=false){const el=$(id),old=catalogFilterValues[id];el.replaceChildren(new Option('全部',''));(ordered?[...new Set(values.filter(Boolean))]:[...new Set(values.filter(Boolean))].sort((a,b)=>a.localeCompare(b,'zh-Hant'))).forEach(v=>el.add(new Option(v,v)));if([...el.options].some(o=>o.value===old))el.value=old}
 function filterBrand(p){return /^(M03|M11)-/.test(p.id)?'狗-'+p.brand.replace(/^狗-/,''):p.brand}
 function filters(){options('brand',[...new Set([...(directory||[]),...products.map(filterBrand)])],directory!==null);options('category',products.map(p=>p.category))}
 function money(p){return p.price===null?'價格未定':'NT$ '+p.price.toLocaleString('zh-TW')}
@@ -285,7 +285,32 @@ function renderDetailMedia(product, gallery, information, result) {
   gallery.append(node('h3','商品圖片與說明'), grid);
   gallery.hidden = false;
 }
-['brand','sort'].forEach(id=>$(id).onchange=render);$('category').onchange=render;$('search').oninput=render;$('reset').onclick=()=>{['brand','category','search','sort'].forEach(id=>$(id).value='');render()};$('close').onclick=()=>$('detail').close();$('detailImageClose').onclick=()=>$('detailImage').close();$('detailImage').addEventListener('close', ()=>$('detailImageContent').removeAttribute('src'));
+const catalogFilterParams = {brand:'brand',category:'category',search:'q',sort:'sort'};
+const catalogFilterIds = Object.keys(catalogFilterParams);
+const catalogFilterValues = {};
+const initialFilterParams = new URL(location.href).searchParams;
+for (const id of catalogFilterIds) {
+  catalogFilterValues[id] = initialFilterParams.get(catalogFilterParams[id]) || '';
+  $(id).value = catalogFilterValues[id];
+  $(id).addEventListener(id === 'search' ? 'input' : 'change', () => {
+    catalogFilterValues[id] = $(id).value;
+    applyCatalogFilters();
+  });
+}
+function applyCatalogFilters() {
+  const url = new URL(location.href);
+  for (const id of catalogFilterIds) {
+    const name = catalogFilterParams[id], value = catalogFilterValues[id];
+    if (value) url.searchParams.set(name,value);
+    else url.searchParams.delete(name);
+  }
+  if (url.href !== location.href) history.replaceState(history.state,'',url);
+  render();
+}
+$('reset').onclick = () => {
+  for (const id of catalogFilterIds) $(id).value = catalogFilterValues[id] = '';
+  applyCatalogFilters();
+};$('close').onclick=()=>$('detail').close();$('detailImageClose').onclick=()=>$('detailImage').close();$('detailImage').addEventListener('close', ()=>$('detailImageContent').removeAttribute('src'));
 
 const source="https://docs.google.com/spreadsheets/d/e/2PACX-1vRsS2aYqvJI6mtE0hCYdm2D_smoGsvTLABzYKXD6iyeO67MRJUqJsnAuf-ok_BiFBqEeXU0DOHRDnc3/pub?gid=38237595&single=true&output=csv";
 function parseCSV(text){
