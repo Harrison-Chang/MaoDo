@@ -2,7 +2,7 @@ const $=id=>document.getElementById(id);
 let products=[], loaded=false, busy=false, directory=null, brandLogos=new Map();
 const brandSource="https://docs.google.com/spreadsheets/d/e/2PACX-1vRsS2aYqvJI6mtE0hCYdm2D_smoGsvTLABzYKXD6iyeO67MRJUqJsnAuf-ok_BiFBqEeXU0DOHRDnc3/pub?gid=1120580953&single=true&output=csv";
 function node(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e}
-function photo(p){const logo=brandLogos.get(p.brand)||brandLogos.get(p.brand.replace(/^狗-/,'') )||'';const candidates=[p.image,p.status==='上架'?logo:''].filter(Boolean);const placeholder=()=>node('div','無商品圖片','photo');const e=node('img',undefined,'photo');e.alt=p.name;e.referrerPolicy='no-referrer';e.loading='lazy';function next(){while(candidates.length){try{const u=new URL(candidates.shift(),location.href);if(['http:','https:'].includes(u.protocol)){e.src=u.href;return true}}catch{}}return false}e.onerror=()=>{if(!next())e.replaceWith(placeholder())};return next()?e:placeholder()}
+function photo(p,cover=mediaCover(p),eager=false){const logo=brandLogos.get(p.brand)||brandLogos.get(p.brand.replace(/^狗-/,'') )||'';const candidates=[cover,p.image,p.status==='上架'?logo:''].filter(Boolean);const placeholder=()=>node('div','無商品圖片','photo');const e=node('img',undefined,'photo');e.alt=p.name;e.referrerPolicy='no-referrer';e.loading=eager?'eager':'lazy';function next(){while(candidates.length){try{const u=new URL(candidates.shift(),location.href);if(['http:','https:'].includes(u.protocol)){e.src=u.href;return true}}catch{}}return false}e.onerror=()=>{if(!next())e.replaceWith(placeholder())};return next()?e:placeholder()}
 function options(id,values,ordered=false){const el=$(id),old=el.value;el.replaceChildren(new Option('全部',''));(ordered?[...new Set(values.filter(Boolean))]:[...new Set(values.filter(Boolean))].sort((a,b)=>a.localeCompare(b,'zh-Hant'))).forEach(v=>el.add(new Option(v,v)));if([...el.options].some(o=>o.value===old))el.value=old}
 function filterBrand(p){return /^(M03|M11)-/.test(p.id)?'狗-'+p.brand.replace(/^狗-/,''):p.brand}
 function filters(){options('brand',[...new Set([...(directory||[]),...products.map(filterBrand)])],directory!==null);options('category',products.map(p=>p.category))}
@@ -113,7 +113,97 @@ function stockBadge(product) {
   return node('p', waiting ? '● 庫存待確認' : '● 售完', 'sold');
 }
 
-function render(){const brand=$('brand').value,category=$('category').value,keyword=$('search').value.trim();$('catalogTitle').textContent=brand||category||(keyword?'搜尋結果':'商品總覽');const context=[brand&&category?category:'',keyword?'關鍵字：'+keyword:''].filter(Boolean).join(' · ');$('catalogContext').textContent=context;$('catalogContext').hidden=!context;let q=$('search').value.trim().toLowerCase();let list=products.filter(p=>(!$('brand').value||filterBrand(p)===$('brand').value)&&(!$('category').value||p.category===$('category').value)&&[p.name,filterBrand(p),p.category,p.subcategory,p.spec,p.id].join(' ').toLowerCase().includes(q));list.sort(defaultCompare);list=pilotGroup(list,products);if($('sort').value==='asc')list.sort((a,b)=>(a.price??Infinity)-(b.price??Infinity));if($('sort').value==='desc')list.sort((a,b)=>(b.price??-Infinity)-(a.price??-Infinity));$('count').textContent='共 '+list.length+' 項商品';$('grid').replaceChildren();for(const p of list){const a=node('article');const b=node('button','查看詳情');b.onclick=()=>detail(p);a.append(photo(p),stockBadge(p),node('p',filterBrand(p)+' · '+p.category+(p.subcategory?' / '+p.subcategory:''),'muted'),node('h3',displayName(p)),node('p',p.spec,'muted'),node('p',p.priceLabel||money(p),'price'),b,p.variants?groupPurchase(p):purchase(p));$('grid').append(a)}if(!list.length)$('grid').append(node('p','沒有符合條件的商品'))}
+function render(){const brand=$('brand').value,category=$('category').value,keyword=$('search').value.trim();$('catalogTitle').textContent=brand||category||(keyword?'搜尋結果':'商品總覽');const context=[brand&&category?category:'',keyword?'關鍵字：'+keyword:''].filter(Boolean).join(' · ');$('catalogContext').textContent=context;$('catalogContext').hidden=!context;let q=$('search').value.trim().toLowerCase();let list=products.filter(p=>(!$('brand').value||filterBrand(p)===$('brand').value)&&(!$('category').value||p.category===$('category').value)&&[p.name,filterBrand(p),p.category,p.subcategory,p.spec,p.id].join(' ').toLowerCase().includes(q));list.sort(defaultCompare);list=pilotGroup(list,products);if($('sort').value==='asc')list.sort((a,b)=>(a.price??Infinity)-(b.price??Infinity));if($('sort').value==='desc')list.sort((a,b)=>(b.price??-Infinity)-(a.price??-Infinity));$('count').textContent='共 '+list.length+' 項商品';$('grid').replaceChildren();for(const p of list){const a=node('article');mediaCards.set(a,p);a.dataset.cover=mediaCover(p);const b=node('button','查看詳情');b.onclick=()=>detail(p);a.append(photo(p),stockBadge(p),node('p',filterBrand(p)+' · '+p.category+(p.subcategory?' / '+p.subcategory:''),'muted'),node('h3',displayName(p)),node('p',p.spec,'muted'),node('p',p.priceLabel||money(p),'price'),b,p.variants?groupPurchase(p):purchase(p));$('grid').append(a)}if(!list.length)$('grid').append(node('p','沒有符合條件的商品'))}
+const mediaCards = new WeakMap();
+const mediaCacheKey = 'maodo-detail-index-v1';
+const mediaRefreshMs = 60000;
+let mediaRecords = [], mediaMembers = new Map(), mediaReady = false, mediaReadAt = 0, mediaRequest;
+
+function applyMediaIndex(data) {
+  if (!data?.ok || !Array.isArray(data.records) || !Array.isArray(data.members)) return false;
+  mediaRecords = data.records;
+  mediaMembers = new Map(data.members.map(([sku,shared,individual]) => [sku,{shared,individual}]));
+  mediaReady = true;
+  for (const card of $('grid').children) {
+    const product = mediaCards.get(card);
+    if (!product) continue;
+    const cover = mediaCover(product);
+    if ((card.dataset.cover || '') !== cover) {
+      card.firstElementChild.replaceWith(photo(product));
+      card.dataset.cover = cover;
+    }
+  }
+  return true;
+}
+
+function startMediaIndex() {
+  try {
+    const snapshot = JSON.parse(sessionStorage.getItem(mediaCacheKey) || 'null');
+    if (snapshot && Date.now() - snapshot.at < mediaRefreshMs && applyMediaIndex(snapshot.data)) mediaReadAt = snapshot.at;
+  } catch {}
+  refreshMediaIndex();
+}
+
+function refreshMediaIndex() {
+  if (mediaRequest) return mediaRequest;
+  if (Date.now() - mediaReadAt < mediaRefreshMs) return Promise.resolve(mediaReady);
+  mediaRequest = fetch(orderEndpoint + '?gallery=1&index=1', {credentials:'omit', cache:'no-store', signal:AbortSignal.timeout(10000)})
+    .then(response => response.ok ? response.json() : null)
+    .then(data => {
+      if (!applyMediaIndex(data)) return false;
+      mediaReadAt = Date.now();
+      try { sessionStorage.setItem(mediaCacheKey, JSON.stringify({at:mediaReadAt,data})); } catch {}
+      return true;
+    })
+    .catch(() => false)
+    .finally(() => { mediaRequest = null; });
+  return mediaRequest;
+}
+
+function mediaRows(product) {
+  return (product.variants || [product]).map(({id}) => mediaMembers.get(id)).filter(Boolean);
+}
+
+function mediaCover(product) {
+  const rows = mediaRows(product);
+  return rows.map(row => mediaRecords[row.shared]?.cover).find(Boolean)
+    || rows.map(row => mediaRecords[row.individual]?.cover).find(Boolean) || '';
+}
+
+function indexedMedia(product) {
+  const rows = mediaRows(product);
+  const shared = rows.map(row => mediaRecords[row.shared]).find(Boolean);
+  const individuals = rows.map(row => mediaRecords[row.individual]).filter(Boolean);
+  const images = shared?.images?.length ? shared.images : individuals.flatMap(item => item.images || []);
+  return {
+    cover:mediaCover(product),
+    description:shared?.description || individuals.find(item => item.description)?.description || '',
+    images:[...new Map(images.map(item => [item.url,item])).values()].slice(0,10)
+  };
+}
+
+function productDetailPhoto(product, cover) {
+  const picture = photo(product, cover, true);
+  if (picture.tagName !== 'IMG') return picture;
+  return zoomablePhoto(picture);
+}
+
+function zoomablePhoto(image) {
+  const button = node('button', undefined, 'detailZoom');
+  button.type = 'button';
+  button.setAttribute('aria-label', '放大圖片：' + image.alt);
+  button.append(image);
+  button.onclick = () => {
+    if (!image.isConnected || !image.src) return;
+    const full = $('detailImage');
+    const enlarged = $('detailImageContent');
+    enlarged.src = image.currentSrc || image.src;
+    enlarged.alt = image.alt;
+    full.showModal();
+  };
+  return button;
+}
+
 function detail(product) {
   const dialog = $('detail'), body = $('detailBody');
   const title = node('h2', displayName(product));
@@ -125,56 +215,77 @@ function detail(product) {
   if (description) information.append(node('p', description, 'detailDescription'));
   const gallery = node('section', undefined, 'detailGallery');
   gallery.hidden = true;
+  const progress = node('p', '正在載入商品圖片與說明…', 'muted detailProgress');
+  progress.setAttribute('role','status');
   const buy = product.variants ? groupPurchase(product) : purchase(product);
-  const buyButton = buy.querySelector('button');
-  buyButton.addEventListener('click', () => dialog.close(), {capture:true});
-  body.replaceChildren(photo(product), information, gallery, buy);
+  buy.querySelector('button').addEventListener('click', () => dialog.close(), {capture:true});
+  const cover = mediaCover(product);
+  const hero = productDetailPhoto(product, cover);
+  body.replaceChildren(hero, information, progress, gallery, buy);
+  if (mediaReady) {
+    renderDetailMedia(product, gallery, information, indexedMedia(product));
+    progress.hidden = true;
+  } else {
+    loadDetailGallery(product, gallery, information, hero, cover, progress);
+  }
   dialog.showModal();
-  dialog.scrollTop = 0;
-  loadDetailGallery(product, gallery, information);
+  body.scrollTop = 0;
 }
 
-async function loadDetailGallery(product, gallery, information) {
-  const keys = [...new Set((product.variants || [product]).map(item => item.id))].slice(0, 60);
+async function loadDetailGallery(product, gallery, information, hero, cover, progress) {
   try {
-    const params = new URLSearchParams({gallery:'1', sku:keys.join(',')});
-    const response = await fetch(orderEndpoint + '?' + params, {credentials:'omit', signal:AbortSignal.timeout(10000)});
-    if (!response.ok || !gallery.isConnected) return;
-    const result = await response.json();
-    if (!gallery.isConnected || !result.ok || !Array.isArray(result.images)) return;
-    if (typeof result.description === 'string' && result.description.trim()) {
-      const description = node('p', result.description, 'detailDescription');
-      const previous = information.querySelector('.detailDescription');
-      if (previous) previous.replaceWith(description);
-      else information.append(description);
+    let result;
+    if (await refreshMediaIndex()) {
+      result = indexedMedia(product);
+    } else {
+      const keys = [...new Set((product.variants || [product]).map(item => item.id))].slice(0, 60);
+      const params = new URLSearchParams({gallery:'1', sku:keys.join(',')});
+      const response = await fetch(orderEndpoint + '?' + params, {credentials:'omit', signal:AbortSignal.timeout(10000)});
+      if (!response.ok) return;
+      result = await response.json();
+      if (!result.ok) return;
     }
-    const grid = node('div', undefined, 'detailGalleryGrid');
-    for (const item of result.images.slice(0, 10)) {
-      if (typeof item?.url !== 'string' || typeof item.caption !== 'string') continue;
-      let url;
-      try { url = new URL(item.url); } catch { continue; }
-      if (url.protocol !== 'https:' || url.username || url.password) continue;
-      const figure = node('figure'), image = node('img');
-      image.alt = item.caption || displayName(product);
-      image.loading = 'lazy';
-      image.referrerPolicy = 'no-referrer';
-      image.addEventListener('error', () => {
-        figure.remove();
-        if (!grid.childElementCount) gallery.hidden = true;
-      }, {once:true});
-      figure.append(image);
-      if (item.caption) figure.append(node('figcaption', item.caption));
-      grid.append(figure);
-      image.src = url.href;
-    }
-    if (!grid.childElementCount) return;
-    gallery.append(node('h3','商品圖片與說明'), grid);
-    gallery.hidden = false;
+    if (!gallery.isConnected || !$('detail').open) return;
+    if (result.cover && result.cover !== cover) hero.replaceWith(productDetailPhoto(product, result.cover));
+    renderDetailMedia(product, gallery, information, result);
   } catch {
-    // Product details and ordering remain available when supplementary images are unavailable.
+    // The basic product information remains available.
+  } finally {
+    progress.hidden = true;
   }
 }
-['brand','sort'].forEach(id=>$(id).onchange=render);$('category').onchange=render;$('search').oninput=render;$('reset').onclick=()=>{['brand','category','search','sort'].forEach(id=>$(id).value='');render()};$('close').onclick=()=>$('detail').close();
+
+function renderDetailMedia(product, gallery, information, result) {
+  if (typeof result.description === 'string' && result.description.trim()) {
+    const description = node('p', result.description, 'detailDescription');
+    const previous = information.querySelector('.detailDescription');
+    if (previous) previous.replaceWith(description);
+    else information.append(description);
+  }
+  const grid = node('div', undefined, 'detailGalleryGrid');
+  for (const item of (result.images || []).slice(0, 10)) {
+    if (typeof item?.url !== 'string' || typeof item.caption !== 'string') continue;
+    let url;
+    try { url = new URL(item.url); } catch { continue; }
+    if (url.protocol !== 'https:' || url.username || url.password) continue;
+    const figure = node('figure'), image = node('img');
+    image.alt = item.caption || displayName(product);
+    image.loading = 'lazy';
+    image.referrerPolicy = 'no-referrer';
+    image.addEventListener('error', () => {
+      figure.remove();
+      if (!grid.childElementCount) gallery.hidden = true;
+    }, {once:true});
+    figure.append(zoomablePhoto(image));
+    if (item.caption) figure.append(node('figcaption', item.caption));
+    grid.append(figure);
+    image.src = url.href;
+  }
+  if (!grid.childElementCount) return;
+  gallery.append(node('h3','商品圖片與說明'), grid);
+  gallery.hidden = false;
+}
+['brand','sort'].forEach(id=>$(id).onchange=render);$('category').onchange=render;$('search').oninput=render;$('reset').onclick=()=>{['brand','category','search','sort'].forEach(id=>$(id).value='');render()};$('close').onclick=()=>$('detail').close();$('detailImageClose').onclick=()=>$('detailImage').close();$('detailImage').addEventListener('close', ()=>$('detailImageContent').removeAttribute('src'));
 
 const source="https://docs.google.com/spreadsheets/d/e/2PACX-1vRsS2aYqvJI6mtE0hCYdm2D_smoGsvTLABzYKXD6iyeO67MRJUqJsnAuf-ok_BiFBqEeXU0DOHRDnc3/pub?gid=38237595&single=true&output=csv";
 function parseCSV(text){
@@ -342,7 +453,7 @@ $('cartOpen').onclick=()=>{drawCart();$('cartDialog').showModal();sync()};
 $('cartClose').onclick=()=>{if(!sending)$('cartDialog').close()};$('cartDialog').addEventListener('cancel',e=>{if(sending)e.preventDefault()});
 $('submitOrder').onclick=async()=>{if(sending)return;sending=true;drawCart();$('orderStatus').textContent='正在確認訂單…';try{if(!pendingOrder){await sync();const nickname=$('nickname').value.trim();if(!loaded||!nickname||!cart.length)throw Error('請確認商品及 LINE 暱稱');const items=cart.map(item=>{const product=stockByKey.get(item.key);if(item.qty>stockLimitedCartQuantity(product,item.qty))throw Error('可售庫存不足或尚待確認，請調整購物車');return {key:item.key,qty:item.qty,price:product.price}});pendingOrder={requestId:crypto.randomUUID(),nickname,items};try{sessionStorage.setItem('maodo-pending-order',JSON.stringify(pendingOrder))}catch{pendingOrder=null;throw Error('瀏覽器無法保存送單識別碼，請允許工作階段儲存')}}const response=await fetch(orderEndpoint,{method:'POST',body:JSON.stringify(pendingOrder),headers:{'Content-Type':'text/plain;charset=UTF-8'},credentials:'omit',redirect:'follow',signal:AbortSignal.timeout(45000)});if(!response.ok)throw Error('連線異常，請重試原訂單');const result=await response.json();if(result.ok!==true){if(typeof result.message==='string'&&!result.message.includes('暫時無法送單')){pendingOrder=null;sessionStorage.removeItem('maodo-pending-order');await sync()}throw Error(result.message||'送單尚未確認')}if(!/^MD\d{8}-\d+$/.test(result.orderNo)||!Number.isFinite(result.total)||!Number.isInteger(result.count))throw Error('回應尚未確認，請重試原訂單');$('receiptNo').textContent=result.orderNo;$('receiptInfo').textContent=result.date+'｜共 '+result.count+' 件｜商品合計 NT$ '+result.total.toLocaleString('zh-TW');$('receiptStatus').textContent='';try{sessionStorage.setItem('maodo-last-receipt',JSON.stringify(result))}catch{}pendingOrder=null;sessionStorage.removeItem('maodo-pending-order');cart=[];saveCart();$('nickname').value='';$('orderStatus').textContent='';$('cartDialog').close();$('receipt').showModal()}catch(e){$('orderStatus').textContent=pendingOrder?'尚未確認是否成功，請按重試確認原訂單，不要重新下單。':e.message||'請稍後重試'}finally{sending=false;drawCart()}};
 $('copyNo').onclick=async()=>{try{await navigator.clipboard.writeText($('receiptNo').textContent);$('receiptStatus').textContent='已複製單號'}catch{$('receiptStatus').textContent='請手動複製單號或截圖'}};$('receiptClose').onclick=()=>$('receipt').close();
-restoreSnapshot();drawCart();sync();syncBrands();setInterval(()=>{if(!document.hidden)sync()},15000);setInterval(()=>{if(!document.hidden)syncBrands()},15000);document.addEventListener('visibilitychange',()=>{if(!document.hidden){sync();syncBrands()}});
+restoreSnapshot();drawCart();sync();syncBrands();startMediaIndex();setInterval(()=>{if(!document.hidden)refreshMediaIndex()},mediaRefreshMs);setInterval(()=>{if(!document.hidden)sync()},15000);setInterval(()=>{if(!document.hidden)syncBrands()},15000);document.addEventListener('visibilitychange',()=>{if(!document.hidden){sync();syncBrands();refreshMediaIndex()}});
 
 (()=>{const button=document.getElementById('backToTop');if(!button)return;const update=()=>{button.hidden=window.scrollY<400};window.addEventListener('scroll',update,{passive:true});window.addEventListener('pageshow',update);button.addEventListener('click',()=>{window.scrollTo({top:0,behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'})});update()})();
 
