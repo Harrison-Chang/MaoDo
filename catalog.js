@@ -340,6 +340,9 @@ async function doSync() {
     const snapshot = await response.json(), next = validateSnapshot(snapshot);
     const oldCaps = capBySku;
     sharedBySku=new Map((Array.isArray(stock?.shared)?stock.shared:[]).map(([sku,id,factor,available])=>[sku,{id,factor,available}]));
+    mixedBySku = new Map((stock?.ok === true && stock.version === 1 && Array.isArray(stock.mixed) ? stock.mixed : [])
+      .filter(entry => Array.isArray(entry) && typeof entry[0] === 'string' && Number.isSafeInteger(entry[1]) && Array.isArray(entry[2]))
+      .map(([sku,factor,members]) => [sku,{factor,members}]));
     capBySku = new Map(stock?.ok === true && stock.version === 1 && Array.isArray(stock.available) ? stock.available : []);
     const changed = snapshot.csv !== lastCSV || oldCaps.size !== capBySku.size ||
       [...capBySku].some(([sku, qty]) => oldCaps.get(sku) !== qty) || !loaded;
@@ -370,7 +373,7 @@ async function syncBrands(){try{const r=await fetch(brandSource+'&_='+Date.now()
 let cart=[];try{const saved=JSON.parse(localStorage.getItem('maodo-cart-v3')||'[]');if(Array.isArray(saved))cart=saved.filter(x=>x&&typeof x.key==='string'&&Number.isInteger(x.qty)&&x.qty>0&&x.qty<=999)}catch{}
 const legacyKeyOf=p=>JSON.stringify([p.brand,p.name,p.spec]);
 const keyOf=p=>'sku:'+p.id;
-let stockByKey = new Map(), capBySku = new Map(), sharedBySku = new Map();
+let stockByKey = new Map(), capBySku = new Map(), sharedBySku = new Map(), mixedBySku = new Map();
 
 function maxCartQuantity(product) {
   if (!loaded || !product || product.status !== '上架' || product.price === null) return 0;
@@ -378,9 +381,53 @@ function maxCartQuantity(product) {
   return Number.isSafeInteger(cap) && cap > 0 ? Math.min(999, cap) : 0;
 }
 
+function mixedCartFits(product, quantity) {
+  const remaining = new Map();
+  const bundles = [];
+  const lines = cart.filter(item => item.key !== keyOf(product));
+  if (quantity) lines.push({key:keyOf(product), qty:quantity});
+  for (const {key,qty} of lines) {
+    const member = stockByKey.get(key);
+    if (qty > maxCartQuantity(member)) return false;
+    const bundle = mixedBySku.get(member.id);
+    if (bundle) { bundles.push({sku:member.id,qty,bundle}); continue; }
+    const pool = sharedBySku.get(member.id);
+    if (!pool) continue;
+    const next = (remaining.get(pool.id) ?? pool.available) - qty * pool.factor;
+    if (!Number.isSafeInteger(next) || next < 0) return false;
+    remaining.set(pool.id,next);
+  }
+  bundles.sort((a,b) => a.bundle.members.length-b.bundle.members.length || a.sku.localeCompare(b.sku));
+  for (const {qty,bundle} of bundles) {
+    const pools = bundle.members.map(id => sharedBySku.get(id));
+    if (pools.some(pool => !pool)) return false;
+    const balance = pool => remaining.get(pool.id) ?? pool.available;
+    let left = qty * bundle.factor;
+    let total = pools.reduce((sum,pool) => sum + balance(pool),0);
+    if (!Number.isSafeInteger(left) || left > total) return false;
+    for (const pool of pools) {
+      const before = balance(pool);
+      const take = before === total ? left : Math.ceil(left * (before/total)) || 0;
+      remaining.set(pool.id,before-take);
+      left -= take;
+      total -= before;
+    }
+  }
+  return true;
+}
+
 function stockLimitedCartQuantity(product, currentQty) {
   const cap=maxCartQuantity(product);
   if (!cap) return 0;
+  if (mixedBySku.has(product.id) || cart.some(item => mixedBySku.has(stockByKey.get(item.key)?.id))) {
+    let low=0, high=cap;
+    while (low<high) {
+      const middle=Math.ceil((low+high)/2);
+      if (mixedCartFits(product,middle)) low=middle;
+      else high=middle-1;
+    }
+    return low;
+  }
   const pool=sharedBySku.get(product.id);
   if (!pool || !Number.isSafeInteger(pool.factor)||pool.factor<1||!Number.isSafeInteger(pool.available)) return cap;
   let remaining=pool.available+currentQty*pool.factor;
