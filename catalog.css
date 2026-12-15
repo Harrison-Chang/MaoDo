@@ -61,7 +61,7 @@ main{grid-template-columns:minmax(0,1fr)}main>section{min-width:0}.siteBar #filt
 
 #detail{width:min(720px,calc(100% - 24px));max-height:calc(100dvh - 32px);padding:0;overflow:hidden}
 #detail[open],#detailImage[open]{display:flex;flex-direction:column}
-#detailBody>.photo,#detailBody>.detailZoom>.photo{width:100%;height:clamp(200px,46dvh,380px);object-fit:contain}
+.detailHero>.photo,.detailHero>.detailZoom>.photo{width:100%;height:clamp(200px,46dvh,380px);object-fit:contain}
 .detailInfo h2{margin-bottom:8px}
 .detailInfo .muted{margin:0}
 .detailDescription,.detailGallery figcaption{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55}
@@ -86,6 +86,10 @@ main{grid-template-columns:minmax(0,1fr)}main>section{min-width:0}.siteBar #filt
 #detailImage{width:max-content;max-width:calc(100vw - 24px);max-height:calc(100dvh - 24px);padding:0;overflow:hidden;background:white}
 #detailImageContent{display:block;width:auto;max-width:100%;height:auto;max-height:calc(100dvh - 90px);object-fit:contain;margin:0 auto}
 
+.cardMedia{min-width:0}
+.cardMedia>.photo,.cardMedia>.detailZoom>.photo{width:100%;height:auto;aspect-ratio:4/3;min-height:0;object-fit:contain}
+.detailThumbnails,.detailHeroCaption,.detailPurchase{display:none}
+
 @media (min-width: 900px) {
   #detail {
     width: min(1060px, calc(100% - 64px));
@@ -101,20 +105,108 @@ main{grid-template-columns:minmax(0,1fr)}main>section{min-width:0}.siteBar #filt
 
   #detailBody > .detailInfo {
     padding-block: 10px;
+    min-width: 0;
   }
 
   #detailBody > .detailInfo h2 {
     margin-top: 0;
   }
 
-  #detailBody > .detailProgress,
-  #detailBody > .detailGallery,
-  #detailBody > .purchase {
+  #detailBody > .detailProgress {
     grid-column: 1 / -1;
   }
 
-  #detailBody > .purchase {
-    justify-self: end;
-    width: min(100%, 300px);
+  #detailBody > .detailGallery,
+  #detailBody > .detailMobilePurchase {
+    display: none;
+  }
+
+  .detailThumbnails:not(:empty) {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    padding: 6px 3px 11px;
+    margin: 4px -3px 0;
+    scrollbar-width: thin;
+  }
+
+  .detailThumbnail {
+    flex: 0 0 clamp(58px, 6vw, 82px);
+    aspect-ratio: 1;
+    background: var(--cream);
+    border: 2px solid var(--edge);
+    border-radius: 9px;
+    padding: 2px;
+    overflow: hidden;
+  }
+
+  .detailThumbnail[aria-pressed="true"] {
+    border-color: var(--accent);
+  }
+
+  .detailThumbnail img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    border-radius: 5px;
+  }
+
+  .detailHeroCaption:not(:empty) {
+    display: block;
+    margin: 6px 0 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .detailPurchase {
+    display: grid;
+    gap: 14px;
+    padding-top: 16px;
+    border-top: 1px solid var(--edge);
+  }
+
+  .detailChoices:empty,
+  .detailQuantity:empty,
+  .detailPurchase > [role="status"]:empty {
+    display: none;
+  }
+
+  .detailChoiceButtons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 7px;
+  }
+
+  .detailChoice {
+    min-height: 44px;
+    text-align: left;
+    overflow-wrap: anywhere;
+  }
+
+  .detailChoice[aria-pressed="true"] {
+    border-color: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent);
+  }
+
+  .detailChoice.detailChoiceUnavailable {
+    border-style: dashed;
+    color: #79594b;
+    background: #f2ede7;
+  }
+
+  .detailQuantity .qtyStep {
+    width: min(100%, 230px);
+  }
+
+  .detailQuantity p,
+  .detailPurchase > [role="status"] {
+    margin: 4px 0;
+  }
+
+  .detailPurchase > button {
+    width: min(100%, 230px);
+    min-height: 44px;
   }
 }
