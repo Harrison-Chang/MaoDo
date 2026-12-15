@@ -327,7 +327,7 @@ function sync(){if(pendingSync)return pendingSync;pendingSync=doSync().finally((
 const apiEndpoint="https://script.google.com/macros/s/AKfycbyZGdD1uSbS60eU2wFDY-Rueg_cEXLdHW2mOv0GnDK31J9Kq4hJJdWhRKMXUluZnpoC/exec";
 const cacheKey='maodo-v47-live-catalog:'+apiEndpoint;
 let lastReadAt=0;
-function validateSnapshot(s){if(!s||s.ok!==true||s.version!==45||!Number.isSafeInteger(s.readAt)||s.readAt<lastReadAt||typeof s.csv!=='string'||!Number.isInteger(s.count)||s.count<1)throw Error('資料驗證失敗');const next=fromCSV(s.csv);if(next.length!==s.count||new Set(next.map(p=>p.id)).size!==next.length||products.length&&next.length<products.length*.9)throw Error('商品資料不完整');return next}
+function validateSnapshot(s){if(!s||s.ok!==true||s.version!==45||!Number.isSafeInteger(s.readAt)||s.readAt<lastReadAt||typeof s.csv!=='string'||!Number.isInteger(s.count)||s.count<1)throw Error('資料驗證失敗');const next=fromCSV(s.csv);if(next.length!==s.count||new Set(next.map(p=>p.id)).size!==next.length)throw Error('商品資料不完整');return next}
 function restoreSnapshot(){try{const s=JSON.parse(localStorage.getItem(cacheKey)||'null');if(!s)return;products=validateSnapshot(s);lastReadAt=s.readAt;lastCSV=s.csv;filters();render();$('syncStatus').textContent='暫存資料，等待即時確認'}catch{}}
 async function doSync() {
   busy = true;
