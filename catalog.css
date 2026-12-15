@@ -210,3 +210,5 @@ main{grid-template-columns:minmax(0,1fr)}main>section{min-width:0}.siteBar #filt
     min-height: 44px;
   }
 }
+
+.preorder{color:#7a4c26;font-weight:600}.preorderNotice{margin:8px 0 14px;padding:10px 12px;border-radius:8px;background:#f9eddf;color:#633923;font-size:14px;line-height:1.5}
