@@ -694,13 +694,17 @@ function addCart(product, qty = 1) {
   if (old) old.qty += qty;
   else cart.push({key, qty, name: current.name, brand: current.brand, spec: current.spec, price: current.price});
   saveCart();
+  syncCheckoutSettings();
   notify('已加入：' + current.name + ' × ' + qty);
   return true;
 }
 
-let shippingConfig=null, shippingRequest=null, deliveryChoice='';
-function syncCheckoutSettings() {
+let shippingConfig=null, shippingRequest=null, shippingReadAt=0, shippingLoadFailed=false, deliveryChoice='';
+const shippingRefreshMs=30000;
+function syncCheckoutSettings(force=false) {
   if (shippingRequest) return shippingRequest;
+  if (!force && shippingConfig && Date.now()-shippingReadAt<shippingRefreshMs) return Promise.resolve(true);
+  shippingLoadFailed=false;
   shippingRequest=fetch(orderEndpoint+'?checkout=1&_='+Date.now(),{cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(12000)})
     .then(response=>response.ok?response.json():null)
     .then(data=>{
@@ -708,7 +712,9 @@ function syncCheckoutSettings() {
       const homeThreshold=data?.homeFreeShipping??data?.freeShipping;
       if(!data?.ok||![pickupThreshold,homeThreshold].every(value=>Number.isSafeInteger(value)&&value>=0)||!Array.isArray(data.weights))throw Error('配送設定暫時無法讀取');
       shippingConfig={pickupThreshold,homeThreshold,weights:new Map(data.weights)};
-    }).catch(()=>{shippingConfig=null;}).finally(()=>{shippingRequest=null;drawCart();});
+      shippingReadAt=Date.now();
+      return true;
+    }).catch(()=>{shippingLoadFailed=true;return false;}).finally(()=>{shippingRequest=null;drawCart();});
   return shippingRequest;
 }
 function cartShipping(subtotal) {
@@ -737,8 +743,18 @@ function renderShipping(subtotal){
   home.disabled=unavailable;
   pickup.checked=deliveryChoice==='pickup';home.checked=deliveryChoice==='home';
   $('freeShippingNotice').hidden=!cart.length;
-  const shippingProgress=(name,remaining)=>remaining===0?'已達'+name+'免運資格':'再消費 '+ntd(remaining)+' 即可享'+name+'免運';
-  $('freeShippingNotice').textContent=quote?[shippingProgress('交貨便',quote.pickupRemaining),shippingProgress('宅配',quote.homeRemaining)].join('\n'):'配送設定載入中…';
+  $('freeShippingProgress').hidden=!quote;
+  $('shippingLoadStatus').hidden=!!quote;
+  $('shippingLoadStatus').textContent=shippingLoadFailed?'暫時無法讀取配送設定。':'配送設定載入中…';
+  $('shippingRetry').hidden=!!quote||!shippingLoadFailed;
+  if(quote){
+    const updateProgress=(id,remaining)=>{
+      const text=remaining===0?'已達免運資格':'再差 '+ntd(remaining)+' 即可免運';
+      if($(id).textContent!==text)$(id).textContent=text;
+    };
+    updateProgress('pickupShippingProgress',quote.pickupRemaining);
+    updateProgress('homeShippingProgress',quote.homeRemaining);
+  }
   $('pickupFee').textContent=quote?ntd(quote.pickupFee):'';
   $('homeFee').textContent=quote?ntd(quote.homeFee):'';
   $('pickupLimit').textContent=quote?.overweight?'已達交貨便重量上限，如需使用交貨便，請拆單。':quote?.unknown?'部分商品重量待確認，目前請選宅配。':'';
@@ -791,20 +807,24 @@ function drawCart() {
   $('nickname').disabled = !!pendingOrder || sending;
   $('submitOrder').disabled = sending || (!pendingOrder && (!valid || deliveryFee===null || !$('nickname').value.trim()));
   $('submitOrder').textContent = sending ? '送出中…' : pendingOrder ? '重試確認原訂單' : '確認並送出訂單';
+  return {deliveryFee,deliveryChoice};
 }
 const orderEndpoint='https://script.google.com/macros/s/AKfycby-eYPosyTa9IZr065k_gqMqoOsKo2u--ybWndalFpLpmiJlyVIHOaDtzY7v5agyIRLGg/exec';
 let sending=false,pendingOrder=null;try{pendingOrder=JSON.parse(sessionStorage.getItem('maodo-pending-order')||'null')}catch{}
 if(pendingOrder){$('nickname').value=pendingOrder.nickname;$('orderStatus').textContent='有尚未確認的訂單，請重試確認原訂單。'}
 $('nickname').oninput=drawCart;
 for(const [id,value] of [['deliveryPickup','pickup'],['deliveryHome','home']])$(id).onchange=()=>{deliveryChoice=value;drawCart();};
-$('cartOpen').onclick=()=>{drawCart();$('cartDialog').showModal();sync();syncCheckoutSettings()};
+$('cartOpen').onclick=()=>{if(cart.length)syncCheckoutSettings();drawCart();$('cartDialog').showModal();sync();};
+$('shippingRetry').onclick=()=>{syncCheckoutSettings(true);drawCart();};
 $('cartClose').onclick=()=>{if(!sending)$('cartDialog').close()};$('cartDialog').addEventListener('cancel',e=>{if(sending)e.preventDefault()});
-$('submitOrder').onclick=async()=>{if(sending)return;sending=true;drawCart();$('orderStatus').textContent='正在確認訂單…';try{if(!pendingOrder){await Promise.all([sync(),syncCheckoutSettings()]);const nickname=$('nickname').value.trim();if(!catalogFresh||!nickname||!cart.length)throw Error('請確認商品及 LINE 暱稱');const items=cart.map(item=>{const product=stockByKey.get(item.key);if(item.qty>stockLimitedCartQuantity(product,item.qty))throw Error('可售庫存不足或尚待確認，請調整購物車');return {key:item.key,qty:item.qty,price:product.price,preorder:product.status==='預購'}});const subtotal=Math.round(items.reduce((sum,item)=>sum+Math.round(item.qty*item.price*100)/100,0)*100)/100;
+$('submitOrder').onclick=async()=>{if(sending)return;sending=true;const shown=drawCart();$('orderStatus').textContent='正在確認訂單…';try{if(!pendingOrder){const [,shippingReady]=await Promise.all([sync(),syncCheckoutSettings(true)]);if(!shippingReady)throw Error('暫時無法確認配送設定，請稍後再試。');const nickname=$('nickname').value.trim();if(!catalogFresh||!nickname||!cart.length)throw Error('請確認商品及 LINE 暱稱');const items=cart.map(item=>{const product=stockByKey.get(item.key);if(item.qty>stockLimitedCartQuantity(product,item.qty))throw Error('可售庫存不足或尚待確認，請調整購物車');return {key:item.key,qty:item.qty,price:product.price,preorder:product.status==='預購'}});const subtotal=Math.round(items.reduce((sum,item)=>sum+Math.round(item.qty*item.price*100)/100,0)*100)/100;
 const quote=cartShipping(subtotal);
 if(!quote||!deliveryChoice||deliveryChoice==='pickup'&&!quote.pickupAllowed)throw Error('請確認配送方式');
-pendingOrder={requestId:crypto.randomUUID(),nickname,items,delivery:deliveryChoice,shippingFee:deliveryChoice==='pickup'?quote.pickupFee:quote.homeFee};try{sessionStorage.setItem('maodo-pending-order',JSON.stringify(pendingOrder))}catch{pendingOrder=null;throw Error('瀏覽器無法保存送單識別碼，請允許工作階段儲存')}}const response=await fetch(orderEndpoint,{method:'POST',body:JSON.stringify(pendingOrder),headers:{'Content-Type':'text/plain;charset=UTF-8'},credentials:'omit',redirect:'follow',signal:AbortSignal.timeout(45000)});if(!response.ok)throw Error('連線異常，請重試原訂單');const result=await response.json();if(result.ok!==true){if(typeof result.message==='string'&&!result.message.includes('暫時無法送單')){pendingOrder=null;sessionStorage.removeItem('maodo-pending-order');await Promise.all([sync(),syncCheckoutSettings()])}throw Error(result.message||'送單尚未確認')}if(!/^MD\d{8}-\d+$/.test(result.orderNo)||!Number.isFinite(result.total)||!Number.isInteger(result.count))throw Error('回應尚未確認，請重試原訂單');$('receiptNo').textContent=result.orderNo;$('receiptInfo').textContent=result.date+'｜共 '+result.count+' 件｜商品合計 '+ntd(result.total)+(result.shipping?'｜'+result.shipping+'｜總計 '+ntd(result.grandTotal??result.total+result.shippingFee):'');$('receiptStatus').textContent='';try{sessionStorage.setItem('maodo-last-receipt',JSON.stringify(result))}catch{}pendingOrder=null;sessionStorage.removeItem('maodo-pending-order');cart=[];saveCart();$('nickname').value='';$('orderStatus').textContent='';$('cartDialog').close();$('receipt').showModal()}catch(e){$('orderStatus').textContent=pendingOrder?'尚未確認是否成功，請按重試確認原訂單，不要重新下單。':e.message||'請稍後重試'}finally{sending=false;drawCart()}};
+const fee=deliveryChoice==='pickup'?quote.pickupFee:quote.homeFee;
+if(shown.deliveryChoice!==deliveryChoice||shown.deliveryFee!==fee)throw Error('配送方式或運費已更新，請確認後再送出訂單。');
+pendingOrder={requestId:crypto.randomUUID(),nickname,items,delivery:deliveryChoice,shippingFee:fee};try{sessionStorage.setItem('maodo-pending-order',JSON.stringify(pendingOrder))}catch{pendingOrder=null;throw Error('瀏覽器無法保存送單識別碼，請允許工作階段儲存')}}const response=await fetch(orderEndpoint,{method:'POST',body:JSON.stringify(pendingOrder),headers:{'Content-Type':'text/plain;charset=UTF-8'},credentials:'omit',redirect:'follow',signal:AbortSignal.timeout(45000)});if(!response.ok)throw Error('連線異常，請重試原訂單');const result=await response.json();if(result.ok!==true){if(typeof result.message==='string'&&!result.message.includes('暫時無法送單')){pendingOrder=null;sessionStorage.removeItem('maodo-pending-order');await Promise.all([sync(),syncCheckoutSettings()])}throw Error(result.message||'送單尚未確認')}if(!/^MD\d{8}-\d+$/.test(result.orderNo)||!Number.isFinite(result.total)||!Number.isInteger(result.count))throw Error('回應尚未確認，請重試原訂單');$('receiptNo').textContent=result.orderNo;$('receiptInfo').textContent=result.date+'｜共 '+result.count+' 件｜商品合計 '+ntd(result.total)+(result.shipping?'｜'+result.shipping+'｜總計 '+ntd(result.grandTotal??result.total+result.shippingFee):'');$('receiptStatus').textContent='';try{sessionStorage.setItem('maodo-last-receipt',JSON.stringify(result))}catch{}pendingOrder=null;sessionStorage.removeItem('maodo-pending-order');cart=[];saveCart();$('nickname').value='';$('orderStatus').textContent='';$('cartDialog').close();$('receipt').showModal()}catch(e){$('orderStatus').textContent=pendingOrder?'尚未確認是否成功，請按重試確認原訂單，不要重新下單。':e.message||'請稍後重試'}finally{sending=false;drawCart()}};
 $('copyNo').onclick=async()=>{try{await navigator.clipboard.writeText($('receiptNo').textContent);$('receiptStatus').textContent='已複製單號'}catch{$('receiptStatus').textContent='請手動複製單號或截圖'}};$('receiptClose').onclick=()=>$('receipt').close();
-restoreSnapshot();drawCart();sync();syncBrands();startMediaIndex();setInterval(()=>{if(!document.hidden)refreshMediaIndex()},mediaRefreshMs);setInterval(()=>{if(!document.hidden)sync()},15000);setInterval(()=>{if(!document.hidden)syncBrands()},15000);document.addEventListener('visibilitychange',()=>{if(!document.hidden){sync();syncBrands();refreshMediaIndex()}});
+restoreSnapshot();if(cart.length)syncCheckoutSettings();drawCart();sync();syncBrands();startMediaIndex();setInterval(()=>{if(!document.hidden)refreshMediaIndex()},mediaRefreshMs);setInterval(()=>{if(!document.hidden)sync()},15000);setInterval(()=>{if(!document.hidden)syncBrands()},15000);document.addEventListener('visibilitychange',()=>{if(!document.hidden){sync();syncBrands();refreshMediaIndex()}});
 
 (()=>{const button=document.getElementById('backToTop');if(!button)return;const update=()=>{button.hidden=window.scrollY<400};window.addEventListener('scroll',update,{passive:true});window.addEventListener('pageshow',update);button.addEventListener('click',()=>{window.scrollTo({top:0,behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'})});update()})();
 
