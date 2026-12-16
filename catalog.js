@@ -749,7 +749,7 @@ function renderShipping(subtotal){
   $('shippingRetry').hidden=!!quote||!shippingLoadFailed;
   if(quote){
     const updateProgress=(id,method,remaining)=>{
-      const text=remaining===0?'已達'+method+'免運資格':'再消費 '+ntd(remaining)+' 即可享'+method+'免運';
+      const text=remaining===0?'已達 '+method+'免運資格':'再消費 '+ntd(remaining)+' 即可享'+method+'免運';
       if($(id).textContent!==text)$(id).textContent=text;
     };
     updateProgress('pickupShippingProgress','交貨便',quote.pickupRemaining);
