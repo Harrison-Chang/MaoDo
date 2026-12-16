@@ -1720,7 +1720,9 @@ function campaignEntranceEnabled53917_(){
   return PropertiesService.getScriptProperties().getProperty('MAODO_CAMPAIGN_ENTRANCE')!=='no';
 }
 function listStoreCampaigns53917(){
-  requireAdmin_();return {campaigns:campaignRecords53917_(),entranceEnabled:campaignEntranceEnabled53917_()};
+  requireAdmin_();
+  const records=campaignRecords53917_();
+  return {campaigns:records.filter(c=>!c.archivedAt),archivedCampaigns:records.filter(c=>c.archivedAt),entranceEnabled:campaignEntranceEnabled53917_()};
 }
 function saveCampaignEntrance53917(enabled){
   requireAdminWrites_();
@@ -1743,9 +1745,9 @@ function saveStoreCampaign53917(draft){
   if(!skus.length||skus.length>200||skus.some(sku=>typeof sku!=='string'||!/^[A-Z0-9-]{1,32}$/.test(sku)))throw Error('請選擇 1 至 200 項商品規格');
   return productLock_(book=>{
     const props=PropertiesService.getScriptProperties(),key='MAODO_CAMPAIGN_'+id;
-    const current=props.getProperty(key);
-    if((current?JSON.parse(current).revision:'')!==(draft.revision||''))throw Error('活動已更新，請重新開啟活動設定');
-    if(!current&&campaignRecords53917_().length>=12)throw Error('最多可建立 12 個活動');
+    const raw=props.getProperty(key),current=raw?JSON.parse(raw):null;
+    if(current?.archivedAt||(current?.revision||'')!==(draft.revision||''))throw Error('活動已更新，請重新開啟活動設定');
+    if(!current&&campaignRecords53917_().filter(c=>!c.archivedAt).length>=12)throw Error('最多可建立 12 個活動');
     const known=new Set(listProductsRaw534_().map(p=>p.id));
     if(skus.some(sku=>!known.has(sku)))throw Error('有商品已移除，請重新選擇');
     const record={id,name,details,start,end,enabled:draft.enabled,skus,revision:Utilities.getUuid(),updatedAt:Date.now()};
@@ -1753,6 +1755,22 @@ function saveStoreCampaign53917(draft){
     if(Utilities.newBlob(value).getBytes().length>8500)throw Error('活動資料太大，請減少商品或縮短說明');
     props.setProperty(key,value);
     return record;
+  });
+}
+function setStoreCampaignArchived53917(id,revision,archive){
+  if(typeof id!=='string'||!/^[a-f0-9-]{36}$/.test(id)||typeof revision!=='string'||typeof archive!=='boolean')throw Error('活動資料不符');
+  return productLock_(()=>{
+    const props=PropertiesService.getScriptProperties(),key='MAODO_CAMPAIGN_'+id;
+    const raw=props.getProperty(key),current=raw?JSON.parse(raw):null;
+    if(!current||current.revision!==revision||Boolean(current.archivedAt)===archive)throw Error('活動已更新，請重新開啟活動設定');
+    if(!archive&&campaignRecords53917_().filter(c=>!c.archivedAt).length>=12)throw Error('已有 12 個活動，請先刪除一個再還原');
+    current.enabled=false;
+    current.updatedAt=Date.now();
+    current.revision=Utilities.getUuid();
+    if(archive)current.archivedAt=current.updatedAt;
+    else delete current.archivedAt;
+    props.setProperty(key,JSON.stringify(current));
+    return true;
   });
 }
 function storefrontMeta53917_(){
@@ -1766,7 +1784,7 @@ function storefrontMeta53917_(){
     cache.put(key,JSON.stringify(brands),10);
   }
   const now=Date.now();
-  const campaigns=(campaignEntranceEnabled53917_()?campaignRecords53917_():[]).filter(c=>c.enabled&&(!c.start||campaignDay53917_(c.start)<=now)&&(!c.end||now<campaignDay53917_(c.end)+86400000))
+  const campaigns=(campaignEntranceEnabled53917_()?campaignRecords53917_():[]).filter(c=>!c.archivedAt&&c.enabled&&(!c.start||campaignDay53917_(c.start)<=now)&&(!c.end||now<campaignDay53917_(c.end)+86400000))
     .map(({id,name,details,start,end,skus})=>({id,name,details,start,end,skus}));
   return {brands,campaigns};
 }
