@@ -704,8 +704,10 @@ function syncCheckoutSettings() {
   shippingRequest=fetch(orderEndpoint+'?checkout=1&_='+Date.now(),{cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(12000)})
     .then(response=>response.ok?response.json():null)
     .then(data=>{
-      if(!data?.ok||!Number.isSafeInteger(data.freeShipping)||data.freeShipping<0||!Array.isArray(data.weights))throw Error('配送設定暫時無法讀取');
-      shippingConfig={threshold:data.freeShipping,weights:new Map(data.weights)};
+      const pickupThreshold=data?.pickupFreeShipping??data?.freeShipping;
+      const homeThreshold=data?.homeFreeShipping??data?.freeShipping;
+      if(!data?.ok||![pickupThreshold,homeThreshold].every(value=>Number.isSafeInteger(value)&&value>=0)||!Array.isArray(data.weights))throw Error('配送設定暫時無法讀取');
+      shippingConfig={pickupThreshold,homeThreshold,weights:new Map(data.weights)};
     }).catch(()=>{shippingConfig=null;}).finally(()=>{shippingRequest=null;drawCart();});
   return shippingRequest;
 }
@@ -718,9 +720,11 @@ function cartShipping(subtotal) {
     else weight+=grams*item.qty;
   }
   const overweight=weight>9000, pickupAllowed=!overweight&&!unknown;
-  const remaining=Math.max(0,Math.round((shippingConfig.threshold-subtotal)*100)/100);
-  const free=remaining===0;
-  return {overweight,unknown,pickupAllowed,remaining,free, pickupFee:free?0:60, homeFee:free?0:145};
+  const gap=threshold=>Math.max(0,Math.round((threshold-subtotal)*100)/100);
+  const pickupRemaining=gap(shippingConfig.pickupThreshold);
+  const homeRemaining=gap(shippingConfig.homeThreshold);
+  return {overweight,unknown,pickupAllowed,pickupRemaining,homeRemaining,
+    pickupFee:pickupRemaining===0?0:60,homeFee:homeRemaining===0?0:145};
 }
 const ntd=value=>'NT$ '+value.toLocaleString('zh-TW');
 function renderShipping(subtotal){
@@ -733,7 +737,8 @@ function renderShipping(subtotal){
   home.disabled=unavailable;
   pickup.checked=deliveryChoice==='pickup';home.checked=deliveryChoice==='home';
   $('freeShippingNotice').hidden=!cart.length;
-  $('freeShippingNotice').textContent=!quote?'配送設定載入中…':quote.free?'已達免運資格':'再消費 '+ntd(quote.remaining)+' 即可享免運';
+  const shippingProgress=(name,remaining)=>remaining===0?'已達'+name+'免運資格':'再消費 '+ntd(remaining)+' 即可享'+name+'免運';
+  $('freeShippingNotice').textContent=quote?[shippingProgress('交貨便',quote.pickupRemaining),shippingProgress('宅配',quote.homeRemaining)].join('\n'):'配送設定載入中…';
   $('pickupFee').textContent=quote?ntd(quote.pickupFee):'';
   $('homeFee').textContent=quote?ntd(quote.homeFee):'';
   $('pickupLimit').textContent=quote?.overweight?'已達交貨便重量上限，如需使用交貨便，請拆單。':quote?.unknown?'部分商品重量待確認，目前請選宅配。':'';
