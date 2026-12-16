@@ -748,12 +748,12 @@ function renderShipping(subtotal){
   $('shippingLoadStatus').textContent=shippingLoadFailed?'暫時無法讀取配送設定。':'配送設定載入中…';
   $('shippingRetry').hidden=!!quote||!shippingLoadFailed;
   if(quote){
-    const updateProgress=(id,remaining)=>{
-      const text=remaining===0?'已達免運資格':'再差 '+ntd(remaining)+' 即可免運';
+    const updateProgress=(id,method,remaining)=>{
+      const text=remaining===0?'已達'+method+'免運資格':'再消費 '+ntd(remaining)+' 即可享'+method+'免運';
       if($(id).textContent!==text)$(id).textContent=text;
     };
-    updateProgress('pickupShippingProgress',quote.pickupRemaining);
-    updateProgress('homeShippingProgress',quote.homeRemaining);
+    updateProgress('pickupShippingProgress','交貨便',quote.pickupRemaining);
+    updateProgress('homeShippingProgress','宅配',quote.homeRemaining);
   }
   $('pickupFee').textContent=quote?ntd(quote.pickupFee):'';
   $('homeFee').textContent=quote?ntd(quote.homeFee):'';
