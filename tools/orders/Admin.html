@@ -547,20 +547,30 @@ function showStoreCampaigns53917(){
     }catch(error){entrance.checked=!next;notice.textContent=error.message;}
     finally{entrance.disabled=false;}
   };
-  panel.append(label,el('p','開啟時，前台入口依各活動的啟用狀態和起訖日期自動顯示。'),notice,add,all,status,list);
+  const trash=el('details'),trashTitle=el('summary'),trashList=el('div');
+  trash.hidden=true;trash.append(trashTitle,trashList);
+  panel.append(label,el('p','開啟時，前台入口依各活動的啟用狀態和起訖日期自動顯示。'),notice,add,all,status,list,trash);
   view.replaceChildren(el('h1','活動專區設定'),panel);
   let products=[];
   function render(){
     status.textContent='載入活動中…';
     Promise.all([productMediaCall('listStoreCampaigns53917'),data.length?data:productMediaCall('listProducts5344')]).then(([settings,items])=>{
       if(!panel.isConnected)return;
-      const {campaigns,entranceEnabled}=settings;
+      const {campaigns,archivedCampaigns,entranceEnabled}=settings;
       entrance.checked=entranceEnabled;entrance.disabled=false;
       products=items;add.disabled=false;status.textContent=campaigns.length?'共 '+campaigns.length+' 個活動':'尚未建立活動';
       list.replaceChildren(...campaigns.map(c=>{
         const row=el('div'),label=el('div');row.className='product-group-row';
         label.append(el('strong',c.name),el('small',[c.enabled?'啟用':'停用',c.start||'不限開始',c.end||'不限結束',c.skus.length+' 項規格'].join(' · ')));
         row.append(label,btn('編輯活動',()=>editStoreCampaign53917(c,products)));return row;
+      }));
+      trash.hidden=!archivedCampaigns.length;
+      trashTitle.textContent='已刪除的活動（'+archivedCampaigns.length+'）';
+      trashList.replaceChildren(...archivedCampaigns.map(c=>{
+        const row=el('div');row.className='product-group-row';
+        const restore=btn('還原活動',()=>runConfirmed('還原活動','還原「'+c.name+'」後，活動會維持停用。',
+          r=>r.setStoreCampaignArchived53917(c.id,c.revision,false),render));
+        row.append(el('strong',c.name),restore);return row;
       }));
     },error=>{status.textContent=error.message;});
   }
@@ -610,7 +620,13 @@ function editStoreCampaign53917(campaign,products){
     if(!hits.length)catalog.append(el('p','沒有符合的商品'));
   }
   const picker=el('section');picker.append(el('h3','活動商品'),search,label('只顯示已選',selectedOnly),count,catalog);
-  const actions=el('div');actions.className='dialog-actions';actions.append(cancel,save);
+  const actions=el('div');actions.className='dialog-actions';
+  if(campaign)actions.append(btn('刪除活動',()=>{
+    if(busy)return;
+    runConfirmed('刪除活動','確定刪除「'+c.name+'」？刪除後會從前台移除，可在「已刪除的活動」還原。',
+      r=>r.setStoreCampaignArchived53917(c.id,c.revision,true),()=>{dialog.close();showStoreCampaigns53917();});
+  },'danger-product'));
+  actions.append(cancel,save);
   search.oninput=selectedOnly.onchange=draw;
   dialog.append(el('h2',campaign?'編輯活動':'新增活動'),fields,picker,message,actions);
   dialog.addEventListener('cancel',event=>{if(busy)event.preventDefault();});
