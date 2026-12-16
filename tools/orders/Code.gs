@@ -1773,6 +1773,16 @@ function setStoreCampaignArchived53917(id,revision,archive){
     return true;
   });
 }
+function permanentlyDeleteStoreCampaign53917(id,revision){
+  if(typeof id!=='string'||!/^[a-f0-9-]{36}$/.test(id)||typeof revision!=='string')throw Error('活動資料不符');
+  return productLock_(()=>{
+    const props=PropertiesService.getScriptProperties(),key='MAODO_CAMPAIGN_'+id;
+    const raw=props.getProperty(key),record=raw?JSON.parse(raw):null;
+    if(!record?.archivedAt||record.revision!==revision)throw Error('活動狀態已變更，請重新開啟活動設定');
+    props.deleteProperty(key);
+    return true;
+  });
+}
 function storefrontMeta53917_(){
   const cache=CacheService.getScriptCache(),key='maoDo:storefront-brands:53917';
   const saved=cache.get(key);
