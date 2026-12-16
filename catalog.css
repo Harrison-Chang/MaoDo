@@ -87,10 +87,32 @@ main{grid-template-columns:minmax(0,1fr)}main>section{min-width:0}.siteBar #filt
 #detailImageContent{display:block;width:auto;max-width:100%;height:auto;max-height:calc(100dvh - 90px);object-fit:contain;margin:0 auto}
 
 .cardMedia{min-width:0}
-.cardMedia>.photo,.cardMedia>.detailZoom>.photo{width:100%;height:auto;aspect-ratio:4/3;min-height:0;object-fit:contain}
+.cardMedia>.photo,.cardMedia>.detailZoom>.photo{width:100%;height:auto;aspect-ratio:4/5;min-height:0;object-fit:contain}
+.detailInfo .detailPreorder{margin:0 0 6px}
 .detailThumbnails,.detailHeroCaption,.detailPurchase{display:none}
 
 @media (min-width: 900px) {
+  #grid > article {
+    grid-template-rows: auto auto auto minmax(2.7em, auto) auto auto auto;
+  }
+  #grid > article > .purchase {
+    display: none;
+  }
+  @supports (grid-template-rows: subgrid) {
+    #grid > article {
+      grid-row: span 7;
+      grid-template-rows: subgrid;
+    }
+  }
+  .detailHero {
+    width: min(100%, 440px);
+    margin-inline: auto;
+  }
+  .detailHero > .photo, .detailHero > .detailZoom > .photo {
+    height: auto;
+    aspect-ratio: 4 / 5;
+  }
+
   #detail {
     width: min(1060px, calc(100% - 64px));
     max-width: none;
