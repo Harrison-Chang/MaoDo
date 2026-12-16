@@ -136,20 +136,23 @@ const campaignLink=id=>{
 };
 function renderCampaignNavigation(){
   const requested=campaignId(), active=requested!==null;
-  const current=storeCampaigns.find(campaign=>campaign.id===requested)||(requested===''?storeCampaigns[0]:null);
-  $('campaignEntry').href=campaignLink('');
-  if(active)$('campaignEntry').setAttribute('aria-current','page');
-  else $('campaignEntry').removeAttribute('aria-current');
+  const campaigns=campaignsUnavailable?[]:storeCampaigns;
+  const current=campaigns.find(campaign=>campaign.id===requested)||(requested===''?campaigns[0]:null);
+  const entry=$('campaignEntry');
+  entry.hidden=campaigns.length===0;
+  $('storefrontSections').hidden=entry.hidden&&!active;
+  if(active&&!entry.hidden)entry.setAttribute('aria-current','page');
+  else entry.removeAttribute('aria-current');
   $('campaignPanel').hidden=!active;
   if(!active)return null;
   const picker=$('campaignSelect');
-  picker.replaceChildren(...storeCampaigns.map(campaign=>new Option(campaign.name,campaign.id)));
-  picker.hidden=storeCampaigns.length<2;picker.selectedIndex=current?storeCampaigns.indexOf(current):-1;
+  picker.replaceChildren(...campaigns.map(campaign=>new Option(campaign.name,campaign.id)));
+  picker.hidden=campaigns.length<2;picker.selectedIndex=current?campaigns.indexOf(current):-1;
   $('campaignDetails').textContent=current?.details||'';
   $('campaignDetails').hidden=!current?.details;
   $('campaignDates').textContent=current?.start||current?.end?[current.start&&('開始 '+current.start),current.end&&('結束 '+current.end)].filter(Boolean).join(' · '):'';
   $('campaignDates').hidden=!$('campaignDates').textContent;
-  $('campaignMessage').textContent=current?'':!campaignsReady?(campaignsUnavailable?'暫時無法讀取活動，稍後會再更新。':'載入活動中…'):requested?'這個活動目前未開放。':'目前沒有進行中的活動。';
+  $('campaignMessage').textContent=current?'':campaignsUnavailable?'暫時無法讀取活動，稍後會再更新。':!campaignsReady?'載入活動中…':requested?'這個活動目前未開放。':'目前沒有進行中的活動。';
   $('campaignMessage').hidden=!!current;
   return current||false;
 }
@@ -620,7 +623,7 @@ async function doSync() {
     capBySku = new Map(stock?.ok === true && stock.version === 1 && Array.isArray(stock.available) ? stock.available : []);
     const hadCampaignError=campaignsUnavailable;
     campaignsUnavailable=!stock?.storefront;
-    const storefrontChanged=applyStorefrontMeta(stock?.storefront)||(hadCampaignError!==campaignsUnavailable&&campaignId()!==null);
+    const storefrontChanged=applyStorefrontMeta(stock?.storefront)||hadCampaignError!==campaignsUnavailable;
     const changed = storefrontChanged || snapshot.csv !== lastCSV || !catalogWasFresh || oldCaps.size !== capBySku.size ||
       [...capBySku].some(([sku, qty]) => oldCaps.get(sku) !== qty) || !loaded;
     products = next;
