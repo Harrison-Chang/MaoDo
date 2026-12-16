@@ -174,7 +174,7 @@ function renderCampaignNavigation(){
   $('campaignDetails').hidden=!current?.details;
   $('campaignDates').textContent=current?.start||current?.end?[current.start&&('開始 '+current.start),current.end&&('結束 '+current.end)].filter(Boolean).join(' · '):'';
   $('campaignDates').hidden=!$('campaignDates').textContent;
-  $('campaignMessage').textContent=current?'':campaignsUnavailable?'暫時無法讀取活動，稍後會再更新。':!campaignsReady?'載入活動中…':'目前活動尚未開放，敬啟期待';
+  $('campaignMessage').textContent=current?'':campaignsUnavailable?'暫時無法讀取活動，稍後會再更新。':!campaignsReady?'載入活動中…':'目前活動尚未開放，敬請期待';
   $('campaignMessage').hidden=!!current;
   return current||false;
 }
