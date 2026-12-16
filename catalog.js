@@ -148,18 +148,33 @@ function renderCampaignNavigation(){
   $('storefrontSections').hidden=entry.hidden&&!active;
   $('campaignPanel').hidden=!active;
   if(!active)return null;
-  const name=$('campaignName'),picker=$('campaignSelect');
-  const showPicker=campaigns.length>1||(!current&&campaigns.length>0);
+  const name=$('campaignName'),choices=$('campaignChoices');
+  const showChoices=campaigns.length>1||(!current&&campaigns.length>0);
   name.textContent=current?.name||'';
-  name.hidden=!current||showPicker;
-  picker.replaceChildren(...campaigns.map(campaign=>new Option(campaign.name,campaign.id)));
-  picker.hidden=!showPicker;
-  picker.value=current?.id||'';
+  name.hidden=!current||showChoices;
+  choices.hidden=!showChoices;
+  if(showChoices){
+    const links=[...choices.children];
+    if(links.length!==campaigns.length||campaigns.some((campaign,i)=>links[i].dataset.campaign!==campaign.id||links[i].textContent!==campaign.name)){
+      choices.replaceChildren(...campaigns.map(campaign=>{
+        const link=node('a',campaign.name);
+        link.dataset.campaign=campaign.id;
+        return link;
+      }));
+    }
+    const url=new URL(location.href);
+    for(const link of choices.children){
+      url.searchParams.set('campaign',link.dataset.campaign);
+      link.href=url.href;
+      if(link.dataset.campaign===current?.id)link.setAttribute('aria-current','page');
+      else link.removeAttribute('aria-current');
+    }
+  }
   $('campaignDetails').textContent=current?.details||'';
   $('campaignDetails').hidden=!current?.details;
   $('campaignDates').textContent=current?.start||current?.end?[current.start&&('開始 '+current.start),current.end&&('結束 '+current.end)].filter(Boolean).join(' · '):'';
   $('campaignDates').hidden=!$('campaignDates').textContent;
-  $('campaignMessage').textContent=current?'':campaignsUnavailable?'暫時無法讀取活動，稍後會再更新。':!campaignsReady?'載入活動中…':requested?'這個活動目前未開放。':'目前沒有進行中的活動。';
+  $('campaignMessage').textContent=current?'':campaignsUnavailable?'暫時無法讀取活動，稍後會再更新。':!campaignsReady?'載入活動中…':'目前活動尚未開放，敬啟期待';
   $('campaignMessage').hidden=!!current;
   return current||false;
 }
@@ -609,13 +624,15 @@ function navigateCatalog(url, focusHeading=false) {
     window.scrollTo({top:0,behavior:'instant'});
   }
 }
-for(const id of ['campaignEntry','catalogOverviewEntry']){
-  $(id).addEventListener('click',event=>{
-    if(event.defaultPrevented||event.button!==0||event.altKey||event.ctrlKey||event.metaKey||event.shiftKey)return;
-    event.preventDefault();
-    navigateCatalog(event.currentTarget.href,true);
-  });
+function followCatalogLink(event,link,focusHeading=false){
+  if(!link||event.defaultPrevented||event.button!==0||event.altKey||event.ctrlKey||event.metaKey||event.shiftKey)return;
+  event.preventDefault();
+  navigateCatalog(link.href,focusHeading);
 }
+for(const id of ['campaignEntry','catalogOverviewEntry']){
+  $(id).addEventListener('click',event=>followCatalogLink(event,event.currentTarget,true));
+}
+$('campaignChoices').addEventListener('click',event=>followCatalogLink(event,event.target.closest('a')));
 window.addEventListener('popstate',renderCatalogRoute);
 $('reset').onclick = () => {
   for (const id of catalogFilterIds) $(id).value = catalogFilterValues[id] = '';
@@ -923,12 +940,6 @@ const fee=deliveryChoice==='pickup'?quote.pickupFee:quote.homeFee;
 if(shown.deliveryChoice!==deliveryChoice||shown.deliveryFee!==fee)throw Error('配送方式或運費已更新，請確認後再送出訂單。');
 pendingOrder={requestId:crypto.randomUUID(),nickname,items,delivery:deliveryChoice,shippingFee:fee};try{sessionStorage.setItem('maodo-pending-order',JSON.stringify(pendingOrder))}catch{pendingOrder=null;throw Error('瀏覽器無法保存送單識別碼，請允許工作階段儲存')}}const response=await fetch(orderEndpoint,{method:'POST',body:JSON.stringify(pendingOrder),headers:{'Content-Type':'text/plain;charset=UTF-8'},credentials:'omit',redirect:'follow',signal:AbortSignal.timeout(45000)});if(!response.ok)throw Error('連線異常，請重試原訂單');const result=await response.json();if(result.ok!==true){if(typeof result.message==='string'&&!result.message.includes('暫時無法送單')){pendingOrder=null;sessionStorage.removeItem('maodo-pending-order');await Promise.all([sync(),syncCheckoutSettings()])}throw Error(result.message||'送單尚未確認')}if(!/^MD\d{8}-\d+$/.test(result.orderNo)||!Number.isFinite(result.total)||!Number.isInteger(result.count))throw Error('回應尚未確認，請重試原訂單');$('receiptNo').textContent=result.orderNo;$('receiptInfo').textContent=result.date+'｜共 '+result.count+' 件｜商品合計 '+ntd(result.total)+(result.shipping?'｜'+result.shipping+'｜總計 '+ntd(result.grandTotal??result.total+result.shippingFee):'');$('receiptStatus').textContent='';try{sessionStorage.setItem('maodo-last-receipt',JSON.stringify(result))}catch{}pendingOrder=null;sessionStorage.removeItem('maodo-pending-order');cart=[];saveCart();$('nickname').value='';$('orderStatus').textContent='';$('cartDialog').close();$('receipt').showModal()}catch(e){$('orderStatus').textContent=pendingOrder?'尚未確認是否成功，請按重試確認原訂單，不要重新下單。':e.message||'請稍後重試'}finally{sending=false;drawCart()}};
 $('copyNo').onclick=async()=>{try{await navigator.clipboard.writeText($('receiptNo').textContent);$('receiptStatus').textContent='已複製單號'}catch{$('receiptStatus').textContent='請手動複製單號或截圖'}};$('receiptClose').onclick=()=>$('receipt').close();
-$('campaignSelect').onchange=event=>{
-  if(!event.target.value)return;
-  const url=new URL(location.href);
-  url.searchParams.set('campaign',event.target.value);
-  navigateCatalog(url.href);
-};
 restoreSnapshot();if(campaignId()!==null)render();if(cart.length)syncCheckoutSettings();drawCart();sync();syncBrands();startMediaIndex();setInterval(()=>{if(!document.hidden)refreshMediaIndex()},mediaRefreshMs);setInterval(()=>{if(!document.hidden){sync();if(cart.length&&$('cartDialog').open)syncCheckoutSettings();}},10000);setInterval(()=>{if(!document.hidden)syncBrands()},15000);document.addEventListener('visibilitychange',()=>{if(!document.hidden){sync();syncBrands();refreshMediaIndex();if(cart.length&&$('cartDialog').open)syncCheckoutSettings(true);}});
 
 (()=>{const button=document.getElementById('backToTop');if(!button)return;const update=()=>{button.hidden=window.scrollY<400};window.addEventListener('scroll',update,{passive:true});window.addEventListener('pageshow',update);button.addEventListener('click',()=>{window.scrollTo({top:0,behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'})});update()})();
