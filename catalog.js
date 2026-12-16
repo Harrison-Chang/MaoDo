@@ -340,7 +340,13 @@ function detail(product) {
   title.id = 'detailTitle';
   const specs = [filterBrand(product), product.category, product.spec].filter(Boolean).join(' · ');
   const information = node('div', undefined, 'detailInfo');
-  information.append(title, node('p', specs, 'muted'), node('p', product.priceLabel || money(product), 'price'));
+  information.append(title);
+  const variants = product.variants || [product];
+  if (variants.some(variant => variant.status === '預購')) {
+    const label = variants.every(variant => variant.status === '預購') ? '預購' : '含預購規格';
+    information.append(node('p', '● ' + label, 'preorder detailPreorder'));
+  }
+  information.append(node('p', specs, 'muted'), node('p', product.priceLabel || money(product), 'price'));
   const description = product.description || product.variants?.find(variant => variant.description)?.description;
   if (description) information.append(node('p', description, 'detailDescription'));
   const buy = product.variants ? groupPurchase(product) : purchase(product);
