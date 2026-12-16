@@ -241,4 +241,4 @@ main{grid-template-columns:minmax(0,1fr)}main>section{min-width:0}.siteBar #filt
 .storefrontSections a{color:var(--cocoa);border:1px solid var(--edge);background:#fff9f0;padding:7px 12px;border-radius:12px;font-weight:600;text-decoration:none}
 .campaignPanel{margin:0 0 14px;padding:10px 14px;background:#fff9f0;border:1px solid var(--edge);border-radius:12px}
 .campaignPanel p{margin:4px 0;white-space:pre-wrap;overflow-wrap:anywhere}
-.campaignPanel select{width:auto;max-width:100%;margin-bottom:6px}
+.campaignPanel h3{margin:0 0 6px;color:var(--ink);font-size:19px;line-height:1.4;overflow-wrap:anywhere}.campaignPanel select{width:auto;max-width:100%;margin-bottom:6px}
