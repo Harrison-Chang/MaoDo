@@ -139,10 +139,9 @@ function renderCampaignNavigation(){
   const campaigns=campaignsUnavailable?[]:storeCampaigns;
   const current=campaigns.find(campaign=>campaign.id===requested)||(requested===''?campaigns[0]:null);
   const entry=$('campaignEntry');
-  entry.hidden=campaigns.length===0;
+  entry.hidden=active||campaigns.length===0;
+  $('catalogOverviewEntry').hidden=!active;
   $('storefrontSections').hidden=entry.hidden&&!active;
-  if(active&&!entry.hidden)entry.setAttribute('aria-current','page');
-  else entry.removeAttribute('aria-current');
   $('campaignPanel').hidden=!active;
   if(!active)return null;
   const picker=$('campaignSelect');
