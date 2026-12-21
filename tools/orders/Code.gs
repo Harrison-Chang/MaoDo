@@ -259,8 +259,13 @@ function publicStockPending_(orderRows, ledgerRows) {
   for (const [orderNo, sku, qty, reconciled] of ledgerRows) {
     if (orderNo === '' && sku === '' && qty === '' && reconciled !== true) continue;
     const status = statuses.get(String(orderNo));
-    if (!status || !sku || !Number.isSafeInteger(qty) || qty < 1) {
+    if (!sku || !Number.isSafeInteger(qty) || qty < 1) {
       throw Error('Order stock ledger inconsistent');
+    }
+    // Keep the hold until an explicit cancellation or a reconciled shipment.
+    if (!status || !String(status).trim()) {
+      const reason = statuses.has(String(orderNo)) ? '狀態空白' : '找不到訂單';
+      console.warn('庫存保留異常 ' + JSON.stringify({reason, orderNo, sku, qty}));
     }
     if (!reserved.has(sku)) reserved.set(sku, 0);
     if (status === '已取消' || (reconciled === true && ['已出貨', '已完成'].includes(status))) continue;
