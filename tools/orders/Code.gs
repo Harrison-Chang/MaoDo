@@ -14,7 +14,7 @@ function doGet(e) {
     catch(error){console.error(error.message);gallery={ok:false,images:[]};}
     return ContentService.createTextOutput(JSON.stringify(gallery)).setMimeType(ContentService.MimeType.JSON);
   }
-  let result = {service: 'MaoDo orders', version: 456};
+  let result = {service: 'MaoDo orders', version: 456, release: 'V539.17'};
   if(e?.parameter?.checkout==='1'){
     const {rows,ix}=publicStockCatalogRows_(PropertiesService.getScriptProperties().getProperty('PRODUCT_SHEET_ID'));
     const settings=storeSettings53915_();
@@ -22,9 +22,9 @@ function doGet(e) {
   }
   if (e?.parameter?.stock === '1') {
     try {
-      const cache=CacheService.getScriptCache(), cached=cache.get('maoDo:public-stock:53913');
+      const cache=CacheService.getScriptCache(), cached=cache.get('maoDo:public-stock:53917');
       result=cached?JSON.parse(cached):publicStockGet_();
-      if (!cached) cache.put('maoDo:public-stock:53913',JSON.stringify(result),12);
+      if (!cached) cache.put('maoDo:public-stock:53917',JSON.stringify(result),12);
       try {result.storefront=storefrontMeta53917_();}catch(error){console.warn(error.message);}
     } catch (error) {
       console.error(error.message);
@@ -253,21 +253,35 @@ function publicStockLedger_(book) {
   return sheet;
 }
 
-function publicStockPending_(orderRows, ledgerRows) {
+function publicStockPending_(orderRows, ledgerRows, bundleHolds = new Set()) {
   const statuses = new Map(orderRows.map(row => [String(row[1]), row[0]]));
   const reserved = new Map();
-  for (const [orderNo, sku, qty, reconciled] of ledgerRows) {
+  let anomalyCount = 0;
+  const samples = [];
+  for (const [orderNo, sku, qty, reconciled, bundle] of ledgerRows) {
     if (orderNo === '' && sku === '' && qty === '' && reconciled !== true) continue;
     const status = statuses.get(String(orderNo));
-    if (!status || !sku || !Number.isSafeInteger(qty) || qty < 1) {
+    if (!sku || !Number.isSafeInteger(qty) || qty < 1) {
       throw Error('Order stock ledger inconsistent');
+    }
+    const missingStatus = !status || !String(status).trim();
+    if (missingStatus) {
+      anomalyCount++;
+      if (samples.length < 5) {
+        const reason = statuses.has(String(orderNo)) ? '狀態空白' : '找不到訂單';
+        samples.push({reason, orderNo, sku, qty, alreadyDeducted: reconciled === true});
+      }
     }
     if (!reserved.has(sku)) reserved.set(sku, 0);
     if (status === '已取消' || (reconciled === true && ['已出貨', '已完成'].includes(status))) continue;
+    // An orphan stays on hold even after deduction until an operator verifies it.
+    if (bundle) bundleHolds.add(bundle);
     const total = reserved.get(sku) + qty;
     if (!Number.isSafeInteger(total)) throw Error('Stock reservations exceed supported range');
     reserved.set(sku, total);
   }
+  // One summary line per call keeps the execution log readable when orphans persist.
+  if (anomalyCount) console.warn('庫存保留異常 ' + JSON.stringify({count: anomalyCount, samples}));
   return reserved;
 }
 
@@ -382,7 +396,7 @@ function publicStockGet_() {
   const {rows, ix} = publicStockCatalogRows_(props.getProperty('PRODUCT_SHEET_ID'));
   const fresh=freshOrderHeaders536_(book);
   const snapshot=publicStockSnapshot_(config,book,fresh.rows,rows,ix,fresh);
-  return {ok:true,version:PUBLIC_STOCK_VERSION_,available:[...snapshot.available],shared:[...snapshot.links]
+  return {ok:true,version:PUBLIC_STOCK_VERSION_,release:'V539.17',available:[...snapshot.available],shared:[...snapshot.links]
     .map(([sku,{pool,factor}])=>[sku,pool.id,factor,pool.available]),mixed:[...snapshot.mixed].map(([sku,p])=>[sku,p.factor,p.members])};
 }
 
@@ -421,9 +435,9 @@ function requireAdminWrites_() {
   return email;
 }
 
-function inventoryVersion53591() { requireAdmin_(); return '正式後台 V539.16'; }
+function inventoryVersion53917() { requireAdmin_(); return '正式後台 V539.17'; }
 function adminSettings() {
-  return {email: requireAdmin_(), version: '正式後台 V539.16',
+  return {email: requireAdmin_(), version: '正式後台 V539.17',
     writable: PropertiesService.getScriptProperties().getProperty('PRODUCTION_ADMIN_WRITES') === 'yes',
     archive: PropertiesService.getScriptProperties().getProperty('ORDER_ARCHIVE_ENABLED') === 'yes',...storeSettings53915_()};
 }
@@ -824,7 +838,8 @@ function stockNumber_(value) { return Number.isSafeInteger(value) && value>=0 ? 
 function integratedStockState_(config, orders, orderRows, catalogueRows, ix, fresh) {
   const source=SpreadsheetApp.openById(config.sourceId);
   const {ledger,ledgerRows}=fresh || freshOrderHeaders536_(orders);
-  const reserved=publicStockPending_(orderRows,ledgerRows);
+  const bundleHolds = new Set();
+  const reserved = publicStockPending_(orderRows, ledgerRows, bundleHolds);
   const {matches:physical,extras,sheetIds}=readPhysicalRows_(source);
   const extra=new Map();
   if (extras.has(OFFICIAL_STOCK_EXTRA_)) {
@@ -904,8 +919,6 @@ function integratedStockState_(config, orders, orderRows, catalogueRows, ix, fre
     pool.revision=poolRevision536_(pool,today);
   }
   const mixed=mixedCases53913_(products,stopped,manual,links,reserved);
-  const statusByOrder=new Map(orderRows.map(row=>[String(row[1]),row[0]]));
-  const bundleHolds=new Set(ledgerRows.filter(([no,,,,bundle])=>bundle&&!['已取消','已出貨','已完成'].includes(statusByOrder.get(String(no)))).map(row=>row[4]));
   return {source,ledger,reserved,stopped,manual,products,pools,links,mixed,bundleHolds};
 }
 
@@ -1114,7 +1127,7 @@ function orderDate536_(value) {
 }
 
 function invalidateStock536_() {
-  try {CacheService.getScriptCache().remove('maoDo:public-stock:53913');}
+  try {CacheService.getScriptCache().remove('maoDo:public-stock:53917');}
   catch (error) {console.warn(error.message);}
 }
 
