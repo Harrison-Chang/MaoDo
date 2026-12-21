@@ -14,7 +14,7 @@ function doGet(e) {
     catch(error){console.error(error.message);gallery={ok:false,images:[]};}
     return ContentService.createTextOutput(JSON.stringify(gallery)).setMimeType(ContentService.MimeType.JSON);
   }
-  let result = {service: 'MaoDo orders', version: 456, release: 'V539.18'};
+  let result = {service: 'MaoDo orders', version: 456, release: 'V539.19'};
   if(e?.parameter?.checkout==='1'){
     const {rows,ix}=publicStockCatalogRows_(PropertiesService.getScriptProperties().getProperty('PRODUCT_SHEET_ID'));
     const settings=storeSettings53915_();
@@ -22,9 +22,9 @@ function doGet(e) {
   }
   if (e?.parameter?.stock === '1') {
     try {
-      const cache=CacheService.getScriptCache(), cached=cache.get('maoDo:public-stock:53918');
+      const cache=CacheService.getScriptCache(), cached=cache.get('maoDo:public-stock:53919');
       result=cached?JSON.parse(cached):publicStockGet_();
-      if (!cached) cache.put('maoDo:public-stock:53918',JSON.stringify(result),12);
+      if (!cached) cache.put('maoDo:public-stock:53919',JSON.stringify(result),5);
       try {result.storefront=storefrontMeta53917_();}catch(error){console.warn(error.message);}
     } catch (error) {
       console.error(error.message);
@@ -33,7 +33,7 @@ function doGet(e) {
   }
   return ContentService.createTextOutput(JSON.stringify(result)).setMimeType(ContentService.MimeType.JSON);
 }
-function doPost(e){let result;try{result=createOrder_(JSON.parse(e.postData.contents));if(result.notify){delete result.notify;notifyOrder53915_(result);}}catch(err){result={ok:false,message:err.publicMessage||'暫時無法送單，請保留購物車並重試。'};}return ContentService.createTextOutput(JSON.stringify(result)).setMimeType(ContentService.MimeType.JSON)}
+function doPost(e){let result;try{result=createOrder_(JSON.parse(e.postData.contents));}catch(err){result={ok:false,rejected:!!err.publicMessage,message:err.publicMessage||'暫時無法送單，請保留購物車並重試。'};}return ContentService.createTextOutput(JSON.stringify(result)).setMimeType(ContentService.MimeType.JSON)}
 function reject_(message){const e=new Error(message);e.publicMessage=message;throw e}
 function createOrder_(p){
  if(!p||typeof p.requestId!=='string'||!/^[a-f0-9-]{36}$/i.test(p.requestId)||!Array.isArray(p.items)||p.items.length<1||p.items.length>100)reject_('訂單格式不正確');
@@ -51,8 +51,16 @@ function createOrder_(p){
  if(head.getRange(1,1,1,12).getDisplayValues()[0].join('|')!=='訂單狀態|訂單編號|訂購日期時間|LINE暱稱|總件數|合計|運費|總金額|付款方式|備註|請求識別碼|請求摘要')throw Error('Order schema mismatch');
  const fresh=freshOrderHeaders536_(book);
  const previous=fresh.rows;
- const old=previous.find(r=>r[10]===p.requestId);
- if(old){if(old[11]!==digest)reject_('送單識別碼已使用，請勿修改原請求');return {ok:true,orderNo:old[1],date:orderDate536_(old[2]),count:old[4],total:old[5],shipping:old[6]||'',shippingFee:FEES_[old[6]]??null,grandTotal:typeof old[7]==='number'?old[7]:null}}
+ const matchesByRequest=previous.filter(r=>r[10]===p.requestId);
+ if(matchesByRequest.length>1)throw Error('Duplicate request records');
+ const old=matchesByRequest[0];
+ if(old&&!old[1])throw Error('Order number missing');
+ if(old){if(old[11]!==digest)throw Error('送單識別碼已使用，請勿修改原請求');return {ok:true,orderNo:old[1],date:orderDate536_(old[2]),count:old[4],total:old[5],shipping:old[6]||'',shippingFee:FEES_[old[6]]??null,grandTotal:typeof old[7]==='number'?old[7]:null}}
+ // An order header may be manually removed. Do not create a second order on retry.
+ const requestLog='官網送單索引',requestFields=['請求識別碼','訂單編號'];
+ if(readOptionalStockTab_(book,requestLog,requestFields).some(x=>x.row[0]===p.requestId))
+   throw Error('Missing order header for existing request');
+ if(p.checkOnly===true)return {ok:false,notFound:true};
  if(!['pickup','home'].includes(p.delivery))reject_('請重新整理並選擇配送方式');
  const now=new Date(),date=Utilities.formatDate(now,'Asia/Taipei','yyyy/MM/dd HH:mm:ss'),day=Utilities.formatDate(now,'Asia/Taipei','yyyyMMdd');
  const recent=previous.filter(r=>String(r[1]).startsWith('MD'+day+'-')).length;if(recent>=300)reject_('今日網路接單已達上限，請聯繫官方 LINE');
@@ -79,6 +87,12 @@ function createOrder_(p){
    headerEdits.push({updateCells:{start:{sheetId:stock.ledger.getSheetId(),rowIndex:0,columnIndex:4},rows:[row(ledgerHeader)],fields:'userEnteredValue'}});
  }
  const formula='=IF(G'+n+'="","",F'+n+'+SWITCH(G'+n+',"宅配145",145,"賣貨便運費38",38,"面交免運",0,"滿額免運",0,"交貨便60",60,"交貨便免運",0,"宅配免運",0,NA()))';
+ const journal=stockTabForWrite_(book,requestLog,requestFields);
+ headerEdits.push(stockAppend_(journal,[[p.requestId,no]]));
+ if(storeSettings53915_().notifyOrders){
+   const queue=stockTabForWrite_(book,MAIL_QUEUE_53919_,MAIL_COLUMNS_53919_);
+   headerEdits.push(stockAppend_(queue,[mailEntry53919_(no,count)]));
+ }
  // Write the order, items and physical allocations in one batch.
  Sheets.Spreadsheets.batchUpdate({requests:[...headerEdits,{appendCells:{sheetId:head.getSheetId(),rows:[row(['待確認',no,date,nickname,count,total,quote?.label||'',{formulaValue:formula},'','',p.requestId,digest])],fields:'userEnteredValue'}},{appendCells:{sheetId:detail.getSheetId(),rows:lines.map(x=>row([no,...x])),fields:'userEnteredValue'}},
   ...(stockRows.length?[{appendCells:{sheetId:stock.ledger.getSheetId(),rows:stockRows.map(([sku,qty,bundle,component])=>{
@@ -88,7 +102,7 @@ function createOrder_(p){
     return reservation;
   }),fields:'userEnteredValue,dataValidation'}}]:[])]},orderId);
  invalidateStock536_();
- return {ok:true,orderNo:no,date,count,total,shipping:quote?.label||'',shippingFee:quote?.fee??null,grandTotal:quote?.total??null,notify:true};
+ return {ok:true,orderNo:no,date,count,total,shipping:quote?.label||'',shippingFee:quote?.fee??null,grandTotal:quote?.total??null};
  }finally{lock.releaseLock()}
 }
 function checkSetup(){const p=PropertiesService.getScriptProperties();const a=SpreadsheetApp.openById(p.getProperty('ORDER_SHEET_ID'));const b=SpreadsheetApp.openById(p.getProperty('PRODUCT_SHEET_ID'));if(!a.getSheetByName('訂單總表')||!a.getSheetByName('訂單明細')||!b.getSheetByName('網站同步'))throw Error('Missing tabs');Sheets.Spreadsheets.get(a.getId(),{fields:'spreadsheetId'});console.log('MaoDo setup OK')}
@@ -411,7 +425,7 @@ function publicStockGet_() {
   const {rows, ix} = publicStockCatalogRows_(props.getProperty('PRODUCT_SHEET_ID'));
   const fresh=freshOrderHeaders536_(book);
   const snapshot=publicStockSnapshot_(config,book,fresh.rows,rows,ix,fresh);
-  return {ok:true,version:PUBLIC_STOCK_VERSION_,release:'V539.18',available:[...snapshot.available],shared:[...snapshot.links]
+  return {ok:true,version:PUBLIC_STOCK_VERSION_,release:'V539.19',available:[...snapshot.available],shared:[...snapshot.links]
     .map(([sku,{pool,factor}])=>[sku,pool.id,factor,pool.available]),mixed:[...snapshot.mixed].map(([sku,p])=>[sku,p.factor,p.members])};
 }
 
@@ -450,9 +464,9 @@ function requireAdminWrites_() {
   return email;
 }
 
-function inventoryVersion53918() { requireAdmin_(); return '正式後台 V539.18'; }
+function inventoryVersion53919() { requireAdmin_(); return '正式後台 V539.19'; }
 function adminSettings() {
-  return {email: requireAdmin_(), version: '正式後台 V539.18',
+  return {email: requireAdmin_(), version: '正式後台 V539.19',
     writable: PropertiesService.getScriptProperties().getProperty('PRODUCTION_ADMIN_WRITES') === 'yes',
     archive: PropertiesService.getScriptProperties().getProperty('ORDER_ARCHIVE_ENABLED') === 'yes',...storeSettings53915_()};
 }
@@ -466,8 +480,9 @@ function listTestOrders(){
  const heads=b.getSheets().filter(s=>s.getName()==='訂單總表'||/^歷史\(\d+\/\d{2}-\d{2}\)$/.test(s.getName()));
  if(!b.getSheetByName('訂單總表')||!d)throw Error('正式訂單分頁不存在');
  const read=(s,header)=>{const n=header.split('|').length;if(s.getRange(1,1,1,n).getDisplayValues()[0].join('|')!==header)throw Error('欄位不符：'+s.getName());return s.getLastRow()>1?s.getRange(2,1,s.getLastRow()-1,n).getValues():[]};
- const allocations=new Map(),ledger=publicStockLedger_(b);
- for(const [order,sku,qty,,bundle,name] of ledger.getLastRow()>1?ledger.getRange(2,1,ledger.getLastRow()-1,6).getValues():[]){
+ const allocations=new Map(),deducted=new Map(),ledger=publicStockLedger_(b);
+ for(const [order,sku,qty,paid,bundle,name] of ledger.getLastRow()>1?ledger.getRange(2,1,ledger.getLastRow()-1,6).getValues():[]){
+   if(order)deducted.set(String(order),paid===true&&deducted.get(String(order))!==false);
    if(!order||!bundle)continue;
    const key=JSON.stringify([String(order),String(bundle)]);
    if(!allocations.has(key))allocations.set(key,[]);
@@ -477,9 +492,13 @@ function listTestOrders(){
  for(const r of readFulfillmentDetails53914_(d,8)){if(!r[0])continue;const k=String(r[0]);if(!map.has(k))map.set(k,[]);map.get(k).push({name:String(r[3]),spec:String(r[4]),qty:Number(r[5]),price:Number(r[6]),preorder:r[8]==='預購',mix:allocations.get(JSON.stringify([k,String(r[1])]))||[]});}
  const out=[],seen=new Set();
  for(const s of heads)for(const r of read(s,'訂單狀態|訂單編號|訂購日期時間|LINE暱稱|總件數|合計|運費|總金額|付款方式|備註|請求識別碼|請求摘要')){
- if(!r[1])continue;const k=String(r[1]),m=/^MD(\d{4})(\d{2})\d{2}-\d+$/.exec(k);if(!m||seen.has(k))throw Error('單號異常，請重新同步');seen.add(k);
- const items=map.get(k)||[];if(items.reduce((a,x)=>a+x.qty,0)!==Number(r[4])||Math.abs(items.reduce((a,x)=>a+x.qty*x.price,0)-Number(r[5]))>0.005)throw Error('訂單明細不一致，請重新同步');
- out.push({id:k,date:r[2] instanceof Date?Utilities.formatDate(r[2],'Asia/Taipei','yyyy/MM/dd HH:mm:ss'):String(r[2]),month:m[1]+'-'+m[2],lineName:String(r[3]),status:String(r[0]),items,subtotal:Number(r[5]),shipping:String(r[6]),grandTotal:String(r[7]),payment:String(r[8]),note:String(r[9]),revision:JSON.stringify([r[0],r[6],r[8],r[9],r[5]])});
+ if(!r[1])continue;const k=String(r[1]),m=/^MD(\d{4})(\d{2})\d{2}-\d+$/.exec(k);let warning=!m||seen.has(k)?'單號異常，請核對':!STATES_.includes(r[0])?'訂單狀態待核對':'';
+ if(seen.has(k))out.find(o=>o.id===k).warning='單號重複，請核對';
+ seen.add(k);
+ const items=map.get(k)||[];if(items.reduce((a,x)=>a+x.qty,0)!==Number(r[4])||Math.abs(items.reduce((a,x)=>a+x.qty*x.price,0)-Number(r[5]))>0.005)warning='明細與總表不一致，請核對';
+ if(['已完成','已出貨'].includes(r[0])&&(deducted.has(k)?!deducted.get(k):!items.length||items.some(x=>!x.preorder)))
+   warning+=(warning?' ｜ ':'')+'缺少扣帳確認，請至庫存管理核對';
+ out.push({id:k,warning,date:r[2] instanceof Date?Utilities.formatDate(r[2],'Asia/Taipei','yyyy/MM/dd HH:mm:ss'):String(r[2]),month:m?m[1]+'-'+m[2]:'日期待查',lineName:String(r[3]),status:String(r[0]),items,subtotal:Number(r[5]),shipping:String(r[6]),grandTotal:String(r[7]),payment:String(r[8]),note:String(r[9]),revision:JSON.stringify([r[0],r[6],r[8],r[9],r[5]])});
  }return out.sort((a,b)=>b.id.localeCompare(a.id));
 }
 
@@ -1172,7 +1191,7 @@ function orderDate536_(value) {
 }
 
 function invalidateStock536_() {
-  try {CacheService.getScriptCache().remove('maoDo:public-stock:53918');}
+  try {CacheService.getScriptCache().remove('maoDo:public-stock:53919');}
   catch (error) {console.warn(error.message);}
 }
 
@@ -1267,6 +1286,12 @@ function prepareShipment536_(book, orderId, status, nextStatus, email) {
   const source = SpreadsheetApp.openById(config.sourceId);
   const prior = shipmentMarker536_(source,orderId);
   if (prior && transitioning === false && status !== '已出貨') throw Error('此單已扣庫，請重新提交已出貨以完成上一筆操作');
+  if(nextStatus==='已完成' && status==='已出貨'){
+    const f=freshOrderHeaders536_(book);
+    const rows=f.ledgerRows.filter(r=>r[0]===orderId);
+    const onlyPreorder=preorderOnlyShipment53914_(f.details.filter(r=>r[0]===orderId),f.rows.find(r=>r[1]===orderId));
+    if(rows.length?rows.some(r=>r[3]!==true):!onlyPreorder)throw Error('尚未確認出貨扣帳，請先核對庫存紀錄');
+  }
   if (!transitioning) {
     if (nextStatus === '已完成' && status !== '已出貨') throw Error('請先確認出貨與扣庫，再完成訂單');
     return [];
@@ -1711,10 +1736,90 @@ function quoteShipping53915_(delivery,subtotal,lines,weights,settings){
   const label=delivery==='pickup'?(free?'交貨便免運':'交貨便60'):(free?'宅配免運':'宅配145');
   return {label,fee,total:Math.round((subtotal+fee)*100)/100};
 }
-function notifyOrder53915_(order){
-  if(!storeSettings53915_().notifyOrders)return;
-  try{PropertiesService.getScriptProperties().setProperty('PENDING_MAIL_'+order.orderNo,JSON.stringify({orderNo:order.orderNo,count:order.count}));sendPendingOrderMail53916_();}catch(error){console.error('訂單通知暫存失敗 '+order.orderNo+' '+error.message);}
+const MAIL_QUEUE_53919_='官網訂單通知';
+const MAIL_COLUMNS_53919_=['訂單編號','件數','狀態','嘗試次數','更新毫秒','領取編號','結果'];
+function mailJobs53919_(book){
+  return readOptionalStockTab_(book,MAIL_QUEUE_53919_,MAIL_COLUMNS_53919_);
 }
+function mailEntry53919_(no,count){
+  return [no,count,'待寄',0,Date.now(),'',''];
+}
+function orderMailSummary53919(){
+  requireAdmin_();
+  const jobs=mailJobs53919_(orderBookForAdmin_()).reverse();
+  const counts={};
+  for(const {row} of jobs) counts[row[2]]=(counts[row[2]]||0)+1;
+  return {counts,attention:jobs.filter(x=>x.row[2]!=='已寄').slice(0,50).map(x=>[x.row[0],x.row[2],x.row[6]])};
+}
+
+// Owner-only worker. Exclude this block from the visitor-executed admin snapshot.
+function installMailWorker53919(){
+  requireAdminWrites_();
+  if(!ScriptApp.getProjectTriggers().some(t=>t.getHandlerFunction()==='runMailWorker53919_'))
+    ScriptApp.newTrigger('runMailWorker53919_').timeBased().everyMinutes(1).create();
+}
+function mailLocked53919_(fn){
+  const lock=LockService.getScriptLock();
+  if(!lock.tryLock(3000))return null;
+  try{return fn(orderBookForAdmin_());}finally{lock.releaseLock();}
+}
+function runMailWorker53919_(){
+  if(!storeSettings53915_().notifyOrders)return;
+  const props=PropertiesService.getScriptProperties(), settings=props.getProperties();
+  const recipients=[...new Set((settings.ADMIN_EMAILS||'').split(',').map(x=>x.trim()).filter(x=>/^[^@\s,]+@[^@\s,]+\.[^@\s,]+$/.test(x)))];
+  const quota=MailApp.getRemainingDailyQuota();
+  const claimed=mailLocked53919_(book=>{
+    const jobs=mailJobs53919_(book),seen=new Set(jobs.map(x=>x.row[0]));
+    const legacy=Object.keys(settings).filter(k=>/^PENDING_MAIL_MD\d{8}-\d+$/.test(k));
+    const imports=[];
+    for(const key of legacy){
+      const {orderNo,count}=JSON.parse(settings[key]);
+      if('PENDING_MAIL_'+orderNo!==key)throw Error('舊通知單號不符');
+      if(!seen.has(orderNo))imports.push(mailEntry53919_(orderNo,count));
+    }
+    if(imports.length){
+      const queue=stockTabForWrite_(book,MAIL_QUEUE_53919_,MAIL_COLUMNS_53919_);
+      Sheets.Spreadsheets.batchUpdate({requests:[stockAppend_(queue,imports)]},book.getId());
+    }
+    for(const key of legacy)props.deleteProperty(key);
+    if(!jobs.length)return [];
+    const tab=book.getSheetByName(MAIL_QUEUE_53919_), edits=[],selected=[],now=Date.now();
+    const limit=recipients.length?Math.min(10,Math.floor(quota/recipients.length)):0;
+    const duplicate=new Set(),ids=new Set();
+    for(const {row:[id]} of jobs){if(ids.has(id))duplicate.add(id);ids.add(id);}
+    for(const {row:[id,count,status,attempt,time],index} of jobs){
+      if(status==='已寄'||status==='待查')continue;
+      if(duplicate.has(id)||!/^MD\d{8}-\d+$/.test(id)||(status==='寄送中'&&now-time>900000)){
+        edits.push(writeRows_(tab,index,2,[['待查',attempt,now,'','請核對寄件備份與單號']]));
+      }else if((status==='待寄'||(status==='失敗'&&attempt<3&&now-time>=60000))&&selected.length<limit){
+        const token=Utilities.getUuid();
+        edits.push(writeRows_(tab,index,2,[['寄送中',attempt+1,now,token,'']]));
+        selected.push({id,count,token,attempt:attempt+1});
+      }
+    }
+    if(edits.length)Sheets.Spreadsheets.batchUpdate({requests:edits},book.getId());
+    return selected;
+  });
+  for(const item of claimed||[]){
+    let status='待查',note='請核對實際寄件結果';
+    try{
+      if(!storeSettings53915_().notifyOrders||MailApp.getRemainingDailyQuota()<recipients.length){
+        status='失敗';note='寄送前暫停或配額不足';
+      }else{
+        MailApp.sendEmail({to:recipients.join(','),subject:'MaoDo 新訂單 '+item.id,body:'收到新訂單 '+item.id+'，共 '+item.count+' 件。請登入 MaoDo 管理中心查看訂單。'});
+        status='已寄';note='已交寄，未驗證收件';
+      }
+    }catch(error){console.warn('通知結果待查 '+item.id);}
+    mailLocked53919_(book=>{
+      const jobs=mailJobs53919_(book).filter(x=>x.row[0]===item.id);
+      if(jobs.length!==1||jobs[0].row[2]!=='寄送中'||jobs[0].row[5]!==item.token)return;
+      const tab=book.getSheetByName(MAIL_QUEUE_53919_);
+      Sheets.Spreadsheets.batchUpdate({requests:[writeRows_(tab,jobs[0].index,2,[[status,item.attempt,Date.now(),'',note]])]},book.getId());
+    });
+  }
+}
+// End owner-only worker.
+
 
 function keepStockIdentity53915_(sku,brand,oldName,oldSpec,nextName,nextSpec){
   const previous=publicStockIdentity_(brand,oldName,oldSpec);
@@ -1740,35 +1845,7 @@ function verifyOrderMail53916(){
   requireAdmin_();
   console.log('MaoDo 寄信已可用，今日剩餘的收件人額度：'+MailApp.getRemainingDailyQuota());
 }
-function sendPendingOrderMail53916_(){
-  const lock=LockService.getScriptLock();
-  if(!lock.tryLock(3000))return {busy:true,sent:[]};
-  try{
-    const props=PropertiesService.getScriptProperties();
-    const records=props.getProperties();
-    const admins=[...new Set((records.ADMIN_EMAILS||'').split(',').map(x=>x.trim()).filter(x=>/^[^@\s,]+@[^@\s,]+\.[^@\s,]+$/.test(x)))];
-    const keys=Object.keys(records).filter(key=>/^PENDING_MAIL_MD\d{8}-\d+$/.test(key)).sort();
-    const result={pending:keys.length,recipients:admins.length,sent:[],ownerInRecipients:admins.some(email=>email.toLowerCase()===Session.getEffectiveUser().getEmail().toLowerCase())};
-    if(!admins.length||!storeSettings53915_().notifyOrders)return result;
-    const available=Math.min(20,Math.floor(MailApp.getRemainingDailyQuota()/admins.length));
-    for(const key of keys.slice(0,available)){
-      const order=JSON.parse(records[key]);
-      MailApp.sendEmail({to:admins.join(','),subject:'MaoDo 新訂單 '+order.orderNo,body:'收到新訂單 '+order.orderNo+'，共 '+order.count+' 件。\n請登入 MaoDo 管理中心查看訂單。'});
-      props.deleteProperty(key);
-      result.sent.push(order.orderNo);
-      result.pending--;
-    }
-    return result;
-  }finally{lock.releaseLock();}
-}
 
-
-function drainPendingOrderMail53916(){
-  requireAdminWrites_();
-  const props=PropertiesService.getScriptProperties();
-  if(!storeSettings53915_().notifyOrders) props.setProperty('ORDER_EMAIL_NOTIFY','yes');
-  console.log('MaoDo 訂單通知 '+JSON.stringify(sendPendingOrderMail53916_()));
-}
 
 
 function campaignRecords53917_(){
@@ -1925,7 +2002,8 @@ function inspectHolds53918_(fresh) {
     }
     if(lines.length && !details.length && head?.[4]) reasons.push('明細缺失');
     if(!lines.length) reasons.push('缺少保留列');
-    const bad=reasons.length>0;
+    if(['已出貨','已完成'].includes(status)&&lines.some(r=>r[3]!==true)) reasons.push('已出貨或已完成，尚未確認扣帳');
+    const bad=reasons.some(reason=>reason!=='已出貨或已完成，尚未確認扣帳');
     if(missing) reasons.unshift(head?'狀態空白':'找不到訂單');
     if(!details.length && lines.length && !head?.[4]) reasons.push('無現存明細，請核對原始單據');
     if(head && Number(head[4])>details.reduce((n,r)=>n+Number(r[5]),0) &&
