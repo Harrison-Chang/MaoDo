@@ -158,7 +158,7 @@ const available=new Map(snapshot.available);
 assert.equal(available.get(skuA),4);
 assert.equal(available.get(skuB),0);
 assert.equal(available.get(blank),2);
-assert.equal(warnings.length,2);
+assert.equal(warnings.length,1);
 assert.ok(warnings.some(message=>message.includes(missing)&&message.includes(skuB)&&message.includes('找不到訂單')));
 assert.ok(warnings.some(message=>message.includes(pending)&&message.includes(skuA)&&message.includes('狀態空白')));
 assert.ok(!JSON.stringify(snapshot).includes(missing));
@@ -174,5 +174,41 @@ for(const invalid of [[missing,'',1,false],['lost',skuA,0,false],['lost',skuA,1.
 assert.throws(()=>runtime.publicStockPending_([['待確認',missing]], [
   [missing,skuA,Number.MAX_SAFE_INTEGER,false],[missing,skuA,1,false]
 ]),/Stock reservations exceed/);
+// Even a deducted orphan stays reserved until an operator resolves the order.
+const orphan = 'MD20261211-9997';
+const bundle = 'M01-0999';
+ledger.push([orphan,skuA,12,true,bundle,'原味']);
+warnings.length = 0;
+assert.equal(getCap(skuA),2);
+assert.equal(warnings.length,1);
+assert.ok(warnings[0].includes('"alreadyDeducted":true'));
+assert.throws(()=>run(`ensureNoPublicReservation_('${bundle}')`),/仍有訂單保留/);
+assert.throws(()=>run(`ensureNoPublicReservation_('${skuB}')`),/仍有訂單保留/);
+assert.throws(()=>adjust([{id:skuA,type:'盤點',qty:11,reason:'guard',revision:stockRevision(),op:opFor(105)}]),/不可低於訂單保留量/);
+for (const deducted of [true,false]) {
+  ledger.at(-1)[3] = deducted;
+  assert.equal(getCap(skuA),2);
+  head.push(['  ',orphan]);
+  warnings.length = 0;
+  assert.equal(getCap(skuA),2);
+  assert.ok(warnings[0].includes('狀態空白'));
+  assert.throws(()=>run(`ensureNoPublicReservation_('${bundle}')`),/仍有訂單保留/);
+  head.pop();
+}
+ledger.at(-1)[3] = true;
+head.push(['已出貨',orphan]);
+assert.equal(getCap(skuA),14);
+assert.equal(run(`ensureNoPublicReservation_('${bundle}')`),undefined);
+warnings.length = 0;
+const many=Array.from({length:10},(_,i)=>['O-'+i,skuA,1,false]);
+assert.equal(runtime.publicStockPending_([],many).get(skuA),10);
+assert.equal(warnings.length,1);
+const summary=JSON.parse(warnings[0].slice(warnings[0].indexOf('{')));
+assert.equal(summary.count,10);
+assert.equal(summary.samples.length,5);
+assert.equal(snapshot.version,1);
+assert.equal(snapshot.release,'V539.17');
+assert.equal(run('inventoryVersion53917()'),'正式後台 V539.17');
+console.log('PASS: deducted and open orphan holds, mixed cases, admin guards, whitespace, warning summary and release.');
 console.log('PASS: orphan and blank-status holds, warnings, checkout rejection, recovery and invalid ledger guards.');
 console.log('PASS: reservation, cancellation, shared stock, FEFO, undated lots, expiry sweep, missing quantities, batch inventory, retry and access controls.');
