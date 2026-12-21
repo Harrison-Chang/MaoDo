@@ -14,7 +14,7 @@ function doGet(e) {
     catch(error){console.error(error.message);gallery={ok:false,images:[]};}
     return ContentService.createTextOutput(JSON.stringify(gallery)).setMimeType(ContentService.MimeType.JSON);
   }
-  let result = {service: 'MaoDo orders', version: 456, release: 'V539.17'};
+  let result = {service: 'MaoDo orders', version: 456, release: 'V539.18'};
   if(e?.parameter?.checkout==='1'){
     const {rows,ix}=publicStockCatalogRows_(PropertiesService.getScriptProperties().getProperty('PRODUCT_SHEET_ID'));
     const settings=storeSettings53915_();
@@ -22,9 +22,9 @@ function doGet(e) {
   }
   if (e?.parameter?.stock === '1') {
     try {
-      const cache=CacheService.getScriptCache(), cached=cache.get('maoDo:public-stock:53917');
+      const cache=CacheService.getScriptCache(), cached=cache.get('maoDo:public-stock:53918');
       result=cached?JSON.parse(cached):publicStockGet_();
-      if (!cached) cache.put('maoDo:public-stock:53917',JSON.stringify(result),12);
+      if (!cached) cache.put('maoDo:public-stock:53918',JSON.stringify(result),12);
       try {result.storefront=storefrontMeta53917_();}catch(error){console.warn(error.message);}
     } catch (error) {
       console.error(error.message);
@@ -133,11 +133,15 @@ function cleanupOrphanDetails_(){
  if(heads.some(r=>r.some(v=>v!=='')&&!valid(String(r[1]))))throw Error('Incomplete order row; cleanup skipped');
  const ids=new Set(heads.map(r=>String(r[1])));
  const rows=readFulfillmentDetails53914_(detail,8);
- const orphan=rows.map((r,i)=>({r,i:i+1})).filter(x=>valid(String(x.r[0]))&&!ids.has(String(x.r[0])));
+ // A timer must never remove evidence for an unresolved or manually released hold.
+ const reviewFresh=freshOrderHeaders536_(book);
+ const protectedIds=new Set(reviewFresh.ledgerRows.map(r=>String(r[0])));
+ for(const row of rows) if(row[8]!=='預購') protectedIds.add(String(row[0]));
+ const orphan=rows.map((r,i)=>({r,i:i+1})).filter(x=>valid(String(x.r[0]))&&!ids.has(String(x.r[0]))&&!protectedIds.has(String(x.r[0])));
  
  const stamp=Utilities.formatDate(new Date(),'Asia/Taipei','yyyy/MM/dd HH:mm:ss');
  const row=v=>({values:v.map(x=>({userEnteredValue:typeof x==='number'?{numberValue:x}:{stringValue:String(x)}}))});
- const requests=[];
+ const requests=retireHoldReviews53918_(book,reviewFresh);
  if(PropertiesService.getScriptProperties().getProperty('ORDER_ARCHIVE_ENABLED')==='yes') requests.push(...archiveMoves_(book,sources));
  if(orphan.some(x=>x.r[8]==='預購')) addFulfillmentHeader53914_(requests,archive,9);
  if(orphan.length)requests.push({appendCells:{sheetId:archive.getSheetId(),rows:orphan.map(x=>row([stamp,...x.r])),fields:'userEnteredValue'}});
@@ -146,7 +150,16 @@ function cleanupOrphanDetails_(){
  const latest=new Map();
  archived.forEach(r=>{const no=String(r[1]);if(!ids.has(no)||existing.has(no))return;const key=String(r[0]);const prev=latest.get(no);if(!prev||prev.key!==key)latest.set(no,{key,lines:[r.slice(1)]});else prev.lines.push(r.slice(1));});
  const restore=[], restoredIds=new Set();
- for(const h of heads){const no=String(h[1]),batch=latest.get(no);if(!batch)continue;const qty=batch.lines.reduce((s,r)=>s+Number(r[5]),0),total=batch.lines.reduce((s,r)=>s+Number(r[7]),0);if(qty!==Number(h[4])||Math.abs(total-Number(h[5]))>0.005)continue;restore.push(...batch.lines);restoredIds.add(no);}
+ for(const h of heads){const no=String(h[1]),batch=latest.get(no);if(!batch)continue;
+ // Do not revive an old backup over changed allocations or a partial shipment.
+ const allocations=reviewFresh.ledgerRows.filter(r=>r[0]===no);
+ if(allocations.length){
+   const candidate={validateArchive:true,rows:[h],details:batch.lines,ledgerRows:allocations,decisions:[]};
+   if(inspectHolds53918_(candidate).cases.length)continue;
+   const paid=allocations.filter(r=>r[3]===true).length;
+   if(paid && (paid!==allocations.length||!['已出貨','已完成'].includes(h[0])))continue;
+ }
+ const qty=batch.lines.reduce((s,r)=>s+Number(r[5]),0),total=batch.lines.reduce((s,r)=>s+Number(r[7]),0);if(qty!==Number(h[4])||Math.abs(total-Number(h[5]))>0.005)continue;restore.push(...batch.lines);restoredIds.add(no);}
  if(new Set(heads.filter(r=>valid(String(r[1]))).map(r=>String(r[1]))).size!==heads.filter(r=>valid(String(r[1]))).length)throw Error('Duplicate order numbers');
  // Delete contiguous blocks from bottom to top so surviving rows shift upward.
  for(let j=orphan.length-1;j>=0;){let end=orphan[j].i+1,start=orphan[j].i;j--;while(j>=0&&orphan[j].i===start-1){start=orphan[j].i;j--}requests.push({deleteDimension:{range:{sheetId:detail.getSheetId(),dimension:'ROWS',startIndex:start,endIndex:end}}})}
@@ -160,6 +173,7 @@ function cleanupOrphanDetails_(){
  const removeBackup=archived.map((r,i)=>({no:String(r[1]),i:i+1})).filter(x=>restoredIds.has(x.no)).map(x=>x.i);
  for(let j=removeBackup.length-1;j>=0;){let end=removeBackup[j]+1,start=removeBackup[j];j--;while(j>=0&&removeBackup[j]===start-1){start=removeBackup[j];j--}requests.push({deleteDimension:{range:{sheetId:archive.getSheetId(),dimension:'ROWS',startIndex:start,endIndex:end}}})}
  if(requests.length)Sheets.Spreadsheets.batchUpdate({requests},id);
+ invalidateStock536_();
  PropertiesService.getScriptProperties().setProperty('ORDER_SYNC_LAST',stamp);
  }finally{lock.releaseLock()}
 }
@@ -290,6 +304,7 @@ function publicStockSnapshot_(config, book, orderRows, catalogueRows, ix, fresh)
   const available = new Map();
   for (const [sku, product] of state.products) {
     const link = state.links.get(sku);
+    if(state.blocked.has(sku)){available.set(sku,null);continue;}
     if (link || product.stockCandidate || state.reserved.has(sku) || state.stopped.has(sku)) {
       available.set(sku, state.stopped.has(sku) ? 0 : !link || link.pool.qty===null ? null : Math.floor(link.pool.available / link.factor));
     }
@@ -396,7 +411,7 @@ function publicStockGet_() {
   const {rows, ix} = publicStockCatalogRows_(props.getProperty('PRODUCT_SHEET_ID'));
   const fresh=freshOrderHeaders536_(book);
   const snapshot=publicStockSnapshot_(config,book,fresh.rows,rows,ix,fresh);
-  return {ok:true,version:PUBLIC_STOCK_VERSION_,release:'V539.17',available:[...snapshot.available],shared:[...snapshot.links]
+  return {ok:true,version:PUBLIC_STOCK_VERSION_,release:'V539.18',available:[...snapshot.available],shared:[...snapshot.links]
     .map(([sku,{pool,factor}])=>[sku,pool.id,factor,pool.available]),mixed:[...snapshot.mixed].map(([sku,p])=>[sku,p.factor,p.members])};
 }
 
@@ -435,9 +450,9 @@ function requireAdminWrites_() {
   return email;
 }
 
-function inventoryVersion53917() { requireAdmin_(); return '正式後台 V539.17'; }
+function inventoryVersion53918() { requireAdmin_(); return '正式後台 V539.18'; }
 function adminSettings() {
-  return {email: requireAdmin_(), version: '正式後台 V539.17',
+  return {email: requireAdmin_(), version: '正式後台 V539.18',
     writable: PropertiesService.getScriptProperties().getProperty('PRODUCTION_ADMIN_WRITES') === 'yes',
     archive: PropertiesService.getScriptProperties().getProperty('ORDER_ARCHIVE_ENABLED') === 'yes',...storeSettings53915_()};
 }
@@ -495,8 +510,9 @@ function saveOrder(id,draft,revision){
  const cell=x=>({userEnteredValue:{stringValue:x}});
  const req=(col,values)=>({updateCells:{start:{sheetId:s.getSheetId(),rowIndex:n-1,columnIndex:col},rows:[{values:values.map(cell)}],fields:'userEnteredValue'}});
  if(formulaCells[0]!==id)throw Error('訂單位置變更，請重新同步');
+ const retire=b.getSheetByName(HOLD_LOG_53918_)?retireHoldReviews53918_(b,freshOrderHeaders536_(b),id):[];
  const reconciled=prepareShipment536_(b,id,v[0],draft.status,email);
- Sheets.Spreadsheets.batchUpdate({requests:[req(0,[draft.status]),req(6,[draft.shipping]),{updateCells:{start:{sheetId:s.getSheetId(),rowIndex:n-1,columnIndex:7},rows:[{values:[{userEnteredValue:{formulaValue:formula.includes('交貨便60')?formula:formula.replace('NA()))','"交貨便60",60,"交貨便免運",0,"宅配免運",0,NA()))')}}]}],fields:'userEnteredValue'}},req(8,[draft.payment,draft.note]),...reconciled]},bid);
+ Sheets.Spreadsheets.batchUpdate({requests:[req(0,[draft.status]),req(6,[draft.shipping]),{updateCells:{start:{sheetId:s.getSheetId(),rowIndex:n-1,columnIndex:7},rows:[{values:[{userEnteredValue:{formulaValue:formula.includes('交貨便60')?formula:formula.replace('NA()))','"交貨便60",60,"交貨便免運",0,"宅配免運",0,NA()))')}}]}],fields:'userEnteredValue'}},req(8,[draft.payment,draft.note]),...reconciled,...retire]},bid);
  invalidateStock536_();
  return {ok:true};
  }finally{lock.releaseLock()}
@@ -837,7 +853,10 @@ function stockNumber_(value) { return Number.isSafeInteger(value) && value>=0 ? 
 
 function integratedStockState_(config, orders, orderRows, catalogueRows, ix, fresh) {
   const source=SpreadsheetApp.openById(config.sourceId);
-  const {ledger,ledgerRows}=fresh || freshOrderHeaders536_(orders);
+  const data=fresh || freshOrderHeaders536_(orders);
+  const {ledger}=data;
+  const review=inspectHolds53918_(data);
+  const ledgerRows=review.active;
   const bundleHolds = new Set();
   const reserved = publicStockPending_(orderRows, ledgerRows, bundleHolds);
   const {matches:physical,extras,sheetIds}=readPhysicalRows_(source);
@@ -919,7 +938,25 @@ function integratedStockState_(config, orders, orderRows, catalogueRows, ix, fre
     pool.revision=poolRevision536_(pool,today);
   }
   const mixed=mixedCases53913_(products,stopped,manual,links,reserved);
-  return {source,ledger,reserved,stopped,manual,products,pools,links,mixed,bundleHolds};
+  // Quarantine the full shared pool and any mixed offer using it.
+  const blocked=review.blocked;
+  if(review.unknown||[...blocked].some(id=>!products.has(id))) {
+    for(const id of products.keys()) blocked.add(id);
+  }
+  for(const id of blocked) {
+    const link=links.get(id);
+    if(link) link.pool.blocked=true;
+    for(const member of mixed.get(id)?.members||[]) links.get(member).pool.blocked=true;
+  }
+  for(const [id,link] of links) if(link.pool.blocked) {
+    blocked.add(id);
+    link.pool.available=0;
+  }
+  for(const [id,plan] of mixed) if(blocked.has(id)||plan.members.some(id=>blocked.has(id))) {
+    blocked.add(id);
+    plan.available=null;
+  }
+  return {source,ledger,reserved,stopped,manual,products,pools,links,mixed,bundleHolds,blocked};
 }
 
 function productionStockForAdmin_() {
@@ -934,7 +971,7 @@ function productionStockForAdmin_() {
 function adminStockLinks_(state) {
   const links=new Map();
   for (const [sku,link] of state.links) {
-    if (link.pool.qty===null) continue;
+    if (link.pool.qty===null||state.blocked.has(sku)) continue;
     links.set(sku,{sku,id:link.pool.id,factor:link.factor,available:Math.floor(link.pool.available/link.factor)});
   }
   return links;
@@ -959,7 +996,7 @@ function stockCatalog5344(includeEvents=true) {
   const products=raw.map(p=>{
     const bundle=state.mixed.get(p.id), link=bundle?{sku:p.id,available:bundle.available,factor:bundle.factor,mixed:true}:links.get(p.id)||null, manualStop=state.stopped.has(p.id);
     const status=p.status==='上架' && (manualStop || (link && link.available===0)) ? '下架' : p.status;
-    return {...p,sku:p.id,link,manualStop,status,rawStatus:p.status,...(bundle?{mixedCase:true,effectiveStatus:status,mixedAvailable:bundle.available}:{})};
+    return {...p,sku:p.id,holdBlocked:state.blocked.has(p.id),link,manualStop,status,rawStatus:p.status,...(bundle?{mixedCase:true,effectiveStatus:status,mixedAvailable:bundle.available}:{})};
   });
   const pending=products.filter(p=>!p.link).map(p=>[p.brand,p.name,p.spec,'','尚未盤點']);
   return {products,stocks,links:[...links.values()],logs,pending,duplicateSku:0};
@@ -1007,6 +1044,7 @@ function stockBatch532(items) {
       ops.add(op);
       if (history.has(op)) continue;
       const product=state.products.get(sku), link=state.links.get(sku);
+      if(state.blocked.has(sku)) throw Error('訂單保留待核對');
       if (state.mixed.has(sku)) throw Error('混搭箱庫存由單品換算，請調整同組單品');
       if (!product && !link) throw Error('找不到商品 SKU：'+sku);
       if (link?.pool.qty!==null && link && item.type==='新增') throw Error('已建立正式庫存：'+sku);
@@ -1059,7 +1097,7 @@ function stockLink532({sku,id,factor}) {
   const lock=LockService.getScriptLock();lock.waitLock(20000);
   try {
     const {state}=productionStockForAdmin_();
-    if (!state.products.has(sku)||state.manual.has(sku)||state.mixed.has(sku)||state.links.get(sku)?.pool.qty!=null||state.reserved.get(sku)||
+    if (state.blocked.has(sku)||state.blocked.has(id)||!state.products.has(sku)||state.manual.has(sku)||state.mixed.has(sku)||state.links.get(sku)?.pool.qty!=null||state.reserved.get(sku)||
         !state.pools.has(id)||state.pools.get(id).qty===null||sku===id||!Number.isSafeInteger(factor)||factor<1||factor>100000) throw Error('庫存對應不可用');
     if ([...state.manual.values()].some(link=>link.base===sku)) throw Error('此 SKU 已是共用庫存基礎');
     const tab=stockTabForWrite_(state.source,OFFICIAL_STOCK_LINKS_,OFFICIAL_LINK_HEADER_);
@@ -1082,7 +1120,7 @@ function resumeStock534(sku) {
 }
 
 function ensureNoPublicReservation_(sku,state=productionStockForAdmin_().state) {
-  if (state.reserved.get(sku)||state.bundleHolds.has(sku)||state.links.get(sku)?.pool.held) throw Error('此商品或共用庫存仍有訂單保留');
+  if (state.blocked.has(sku)||state.reserved.get(sku)||state.bundleHolds.has(sku)||state.links.get(sku)?.pool.held) throw Error('此商品或共用庫存仍有訂單保留');
   if ([...state.manual.values()].some(link=>link.base===sku)) throw Error('仍有其他商品使用此商品的共用庫存');
 }
 
@@ -1102,9 +1140,16 @@ function readFreshRows536_(book,tab,range,width,format='UNFORMATTED_VALUE') {
 function freshOrderHeaders536_(book) {
   const tabs=orderHeads_(book).map(sheet=>sheet.getName());
   const ledger=publicStockLedger_(book);
+  const audit=book.getSheetByName(HOLD_LOG_53918_);
+  const extra=[sheetsRange536_('訂單明細','A:I')];
+  if(audit) extra.push(sheetsRange536_(HOLD_LOG_53918_,'A:G'));
   const response=Sheets.Spreadsheets.Values.batchGet(book.getId(),{
-    ranges:[...tabs.map(tab=>sheetsRange536_(tab,'A:L')),sheetsRange536_(ledger.getName(),'A:F')],valueRenderOption:'UNFORMATTED_VALUE'});
-  if (response.valueRanges?.length!==tabs.length+1) throw Error('訂單分頁讀取不全');
+    ranges:[...tabs.map(tab=>sheetsRange536_(tab,'A:L')),sheetsRange536_(ledger.getName(),'A:F'),...extra],valueRenderOption:'UNFORMATTED_VALUE'});
+  if (response.valueRanges?.length!==tabs.length+1+extra.length) throw Error('訂單分頁讀取不全');
+  const decisions=audit?sheetRows536_(response.valueRanges.pop(),7):[];
+  if(audit&&decisions.shift()?.join('|')!==HOLD_FIELDS_53918_.slice(0,7).join('|')) throw Error('核對紀錄欄位不符');
+  const [fields,...details]=sheetRows536_(response.valueRanges.pop(),9);
+  if(fields?.slice(0,8).join('|')!=='訂單編號|商品編號|品牌|商品名稱|規格|數量|單價|小計'||(fields[8]&&fields[8]!=='出貨類型')) throw Error('明細欄位不符');
   let activeLength;
   const rows=response.valueRanges.slice(0,-1).flatMap((range,i)=>{
     const [head,...body]=sheetRows536_(range,12);
@@ -1115,7 +1160,7 @@ function freshOrderHeaders536_(book) {
   if (!activeLength) throw Error('找不到訂單總表');
   const [header,...ledgerRows]=sheetRows536_(response.valueRanges.at(-1),6);
   if (!header||header.slice(0,4).join('|')!==PUBLIC_STOCK_LEDGER_HEADERS_.join('|')) throw Error('訂單保留表欄位不符');
-  return {rows,activeLength,ledger,ledgerRows,bundleHeader:header.slice(4)};
+  return {rows,activeLength,ledger,ledgerRows,details,decisions,bundleHeader:header.slice(4)};
 }
 
 function orderDate536_(value) {
@@ -1127,7 +1172,7 @@ function orderDate536_(value) {
 }
 
 function invalidateStock536_() {
-  try {CacheService.getScriptCache().remove('maoDo:public-stock:53917');}
+  try {CacheService.getScriptCache().remove('maoDo:public-stock:53918');}
   catch (error) {console.warn(error.message);}
 }
 
@@ -1210,6 +1255,7 @@ function prepareShipment536_(book, orderId, status, nextStatus, email) {
   const transitioning = status !== '已出貨' && nextStatus === '已出貨';
   const fresh=transitioning?freshOrderHeaders536_(book):null;
   const reservation=transitioning?ledgerLinesForShipment536_(book,orderId,fresh):null;
+  if(transitioning&&inspectHolds53918_(fresh).cases.some(c=>c.no===orderId)) throw Error('訂單保留或明細異常，請先核對');
   if(transitioning&&!reservation.lines.length){
     const detail=book.getSheetByName('訂單明細');
     const items=readFulfillmentDetails53914_(detail,8).filter(r=>String(r[0])===orderId);
@@ -1239,7 +1285,7 @@ function prepareShipment536_(book, orderId, status, nextStatus, email) {
     const demand = new Map();
     for (const {sku,qty} of lines) {
       const link = state.links.get(sku);
-      if (!link || link.pool.qty===null) throw Error('缺少可出貨庫存對應：'+sku);
+      if (state.blocked.has(sku)||!link || link.pool.qty===null) throw Error('缺少可出貨庫存對應：'+sku);
       const amount=(demand.get(link.pool.id)?.amount||0)+qty*link.factor;
       if (!Number.isSafeInteger(amount)) throw Error('出貨數量超過範圍');
       demand.set(link.pool.id,{pool:link.pool,amount});
@@ -1312,6 +1358,7 @@ function saveStockExpiryEditor536(request){
 }
 
 function prepareStockExpiryEdits536_(book,pool,changes,today,lotChanges=[]){
+  if(pool.blocked) throw Error('訂單保留待核對');
   if(!Array.isArray(changes)||!changes.length||changes.length>pool.lots.length)throw Error('效期欄位不符');
   const sheets=new Map(book.getSheets().map(sheet=>[sheet.getSheetId(),sheet]));
   const dates=new Map(),quantities=new Map(lotChanges.map(({lot,quantity})=>[lot,quantity]));
@@ -1810,4 +1857,175 @@ function storefrontMeta53917_(){
   const campaigns=(campaignEntranceEnabled53917_()?campaignRecords53917_():[]).filter(c=>!c.archivedAt&&c.enabled&&(!c.start||campaignDay53917_(c.start)<=now)&&(!c.end||now<campaignDay53917_(c.end)+86400000))
     .map(({id,name,details,start,end,skus})=>({id,name,details,start,end,skus}));
   return {brands,campaigns};
+}
+
+// 1B: append-only decisions. Keep the original allocation and deduction flag.
+// Missing audit sheet, changed evidence or a recovered status => normal holds apply.
+const HOLD_LOG_53918_='異常保留核對';
+const HOLD_FIELDS_53918_=['訂單編號','操作','核對摘要','事件','時間','管理者','原因','明細與保留備份'];
+function holdHash53918_(value) {
+  return Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,JSON.stringify(value)));
+}
+
+function holdGroups53918_(fresh) {
+  const groups=new Map();
+  function group(id) {
+    const no=String(id);
+    if(!groups.has(no)) groups.set(no,{no,heads:[],details:[],lines:[]});
+    return groups.get(no);
+  }
+  for(const row of fresh.rows) if(row[1]) group(row[1]).heads.push(row);
+  for(const row of fresh.details) if(row[0]) group(row[0]).details.push(row);
+  for(const row of fresh.ledgerRows) {
+    if(row[0]==='' && row[1]==='' && row[2]==='' && row[3]!==true && !row[4] && !row[5]) continue;
+    group(row[0]).lines.push(row);
+  }
+  for(const row of fresh.decisions) if(row[0]) group(row[0]).last=row;
+  return groups;
+}
+
+function inspectHolds53918_(fresh) {
+  const cases=[], blocked=new Set(), active=[];
+  let unknown=false;
+  for(const g of holdGroups53918_(fresh).values()) {
+    const {no,heads,details,lines,last}=g, head=heads[0], status=head?.[0];
+    const missing=!head || !String(status||'').trim();
+    const reasons=[];
+    if(!lines.length && !details.length && !last && !head?.[4]) continue;
+    if(!lines.length && !details.length && last && !head) {
+      cases.push({no,lines,details,reasons:['核對後原始資料遺失，請查備份'],eligible:false,released:false,last,signature:''});
+      unknown=true;
+      continue;
+    }
+    if(!fresh.validateArchive && heads.length===1 && status==='已取消') continue;
+    if(!fresh.validateArchive && heads.length===1 && ['已完成','已出貨'].includes(status) && lines.every(r=>r[3]===true)) continue;
+    const normal=details.filter(r=>r[8]!=='預購');
+    if(!lines.length && details.length && !normal.length && !last && (!head||preorderOnlyShipment53914_(details,head))) continue;
+    if(!/^MD\d{8}-\d+$/.test(no)) reasons.push('訂單編號無效');
+    if(heads.length>1) reasons.push('訂單編號重複');
+    if(!missing && !STATES_.includes(status)) reasons.push('訂單狀態無效');
+    const invalid=lines.filter(([,sku,q,paid])=>typeof sku!=='string'||!sku.trim()||sku!==sku.trim()||
+      !Number.isSafeInteger(q)||q<1||![true,false,''].includes(paid));
+    if(invalid.length) reasons.push('保留 SKU、數量或扣帳欄位無效');
+    if(lines.some(r=>r[3]===true)&&lines.some(r=>r[3]!==true)) reasons.push('部分已扣帳');
+    if(head && details.length && (details.reduce((n,r)=>n+Number(r[5]),0)!==Number(head[4])||
+       !(Math.abs(details.reduce((n,r)=>n+Number(r[7]),0)-Number(head[5]))<=0.005))) reasons.push('明細與總表不符');
+    const want=new Map(), actual=new Map();
+    for(const [,sku,,,,q] of normal) want.set(sku,(want.get(sku)||0)+q);
+    for(const [,sku,q,,bundle] of lines) if(!bundle) actual.set(sku,(actual.get(sku)||0)+q);
+    if(details.length && ([...want].some(([sku,q])=>!sku||!Number.isSafeInteger(q)||q<1||
+       (!lines.some(r=>r[4]===sku)&&actual.get(sku)!==q))||
+       [...actual].some(([sku,q])=>want.get(sku)!==q)||lines.some(r=>r[4]&&!want.has(r[4]))))
+      reasons.push('明細與保留不符');
+    for(const sku of new Set(lines.map(r=>r[4]).filter(Boolean))) {
+      const spec=details.find(d=>d[1]===sku)?.[4];
+      const units=mixedCaseUnits53913_('綜合口味',spec);
+      if(spec && (!units || lines.filter(r=>r[4]===sku).reduce((n,r)=>n+r[2],0)!==want.get(sku)*units))
+        reasons.push('混搭配貨不完整');
+    }
+    if(lines.length && !details.length && head?.[4]) reasons.push('明細缺失');
+    if(!lines.length) reasons.push('缺少保留列');
+    const bad=reasons.length>0;
+    if(missing) reasons.unshift(head?'狀態空白':'找不到訂單');
+    if(!details.length && lines.length && !head?.[4]) reasons.push('無現存明細，請核對原始單據');
+    if(head && Number(head[4])>details.reduce((n,r)=>n+Number(r[5]),0) &&
+       lines.reduce((n,r)=>n+(Number.isSafeInteger(r[2])&&!r[4]?r[2]:0),0)<Number(head[4])) unknown=true;
+    if(bad) {
+      for(const [,sku,,,bundle] of lines) {
+        if(!sku || typeof sku!=='string'||!sku.trim()) unknown=true;
+        else blocked.add(sku.trim());
+        if(bundle) blocked.add(bundle);
+      }
+      for(const r of normal) if(r[1]) blocked.add(r[1]); else unknown=true;
+      if(!lines.length&&!normal.length) unknown=true;
+    }
+    let released=false;
+    if(reasons.length) {
+      const evidence=[no,head?[status,head[4],head[5],head[10]]:null,details,lines];
+      const signature=holdHash53918_(evidence);
+      const eligible=missing&&!bad&&lines.length>0;
+      released=eligible&&last?.[1]==='釋放'&&last[2]===signature;
+      cases.push({no,reasons,lines,details,signature,released,eligible,last});
+    }
+    if(!released) for(const line of lines) if(!invalid.includes(line)) active.push(line);
+  }
+  return {cases,active,blocked,unknown};
+}
+
+function holdView53918_(item,marker) {
+  const {no,lines,details,reasons,eligible,released,last,signature}=item;
+  const revision=holdHash53918_([signature,last||null,marker?.row||null]);
+  return {no,reasons,released,revision,marker:!!marker,
+    action:eligible?(released?'還原':'釋放'):'',
+    previous:last?[last[1],last[4],last[6]]:[],
+    lines:lines.map(([,sku,qty,paid,bundle,name])=>({
+      sku,qty,paid:paid===true,bundle,name:name||details.find(d=>d[1]===sku)?.[3]||''
+    })),details:details.map(r=>[r[1],r[3],r[4],r[5],r[8]])};
+}
+
+function listHoldReviews53918() {
+  requireAdmin_();
+  const check=inspectHolds53918_(freshOrderHeaders536_(orderBookForAdmin_()));
+  if(!check.cases.length) return [];
+  const source=SpreadsheetApp.openById(adminStockConfig_().sourceId);
+  const markers=readOptionalStockTab_(source,SHIPMENT_TAB_536_,SHIPMENT_HEADER_536_);
+  return check.cases.map(item=>{
+    const found=markers.filter(x=>x.row[0]===item.no);
+    const view=holdView53918_(item,found[0]);
+    if(found.length>1){view.action='';view.reasons.push('重複扣庫紀錄');}
+    return view;
+  });
+}
+
+function decideHold53918(request) {
+  const email=requireAdminWrites_();
+  const reason=String(request?.reason||'').trim();
+  if(!reason||reason.length>200||request.confirmed!==true||!['釋放','還原'].includes(request.action))
+    throw Error('請確認核對結果並填寫原因');
+  const lock=LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const book=orderBookForAdmin_(),fresh=freshOrderHeaders536_(book);
+    const item=inspectHolds53918_(fresh).cases.find(x=>x.no===request.no);
+    if(!item?.eligible) throw Error('訂單已更新或不可操作，請重新核對');
+    const source=SpreadsheetApp.openById(adminStockConfig_().sourceId);
+    const marker=shipmentMarker536_(source,item.no);
+    const view=holdView53918_(item,marker);
+    if(view.action!==request.action||view.revision!==request.revision) throw Error('保留資料已更新，請重新核對');
+    if(view.action==='還原') {
+      const {state}=productionStockForAdmin_(), need=new Map();
+      for(const [,sku,qty] of item.lines) {
+        const link=state.links.get(sku);
+        if(!link||link.pool.qty===null||state.blocked.has(sku)) throw Error('還原前請先確認共用庫存');
+        const units=(need.get(link.pool)||0)+qty*link.factor;
+        if(!Number.isSafeInteger(units)||units>link.pool.available) throw Error('目前可售量不足，無法還原保留');
+        need.set(link.pool,units);
+      }
+    }
+    const backup=JSON.stringify({details:item.details,ledger:item.lines,shipment:marker?.row||null});
+    if(backup.length>49000) throw Error('備份過大，未更動保留');
+    const log=stockTabForWrite_(book,HOLD_LOG_53918_,HOLD_FIELDS_53918_);
+    const entry=[item.no,view.action,item.signature,Utilities.getUuid(),
+      Utilities.formatDate(new Date(),'Asia/Taipei','yyyy/MM/dd HH:mm:ss'),email,reason,backup];
+    // The backup and decision are the same append. Never change physical quantities.
+    Sheets.Spreadsheets.batchUpdate({requests:[stockAppend_(log,[entry])]},book.getId());
+    invalidateStock536_();
+    return true;
+  } finally {lock.releaseLock();}
+}
+
+// Retire reviewed releases when the original evidence changes, e.g. restoring an order.
+// A later disappearance must require a fresh review. Caller holds the order lock.
+function retireHoldReviews53918_(book,fresh,orderId) {
+  const audit=book.getSheetByName(HOLD_LOG_53918_);
+  if(!audit) return [];
+  const latest=new Map(fresh.decisions.map(r=>[r[0],r]));
+  const valid=new Set(inspectHolds53918_(fresh).cases.filter(c=>c.released).map(c=>c.no));
+  const retired=[];
+  for(const [no,last] of latest) {
+    if(last[1]!=='釋放'||(orderId?no!==orderId:valid.has(no))) continue;
+    retired.push([no,'失效',last[2],Utilities.getUuid(),
+      Utilities.formatDate(new Date(),'Asia/Taipei','yyyy/MM/dd HH:mm:ss'),'系統','訂單資料已變動','']);
+  }
+  return retired.length?[stockAppend_(audit,retired)]:[];
 }
