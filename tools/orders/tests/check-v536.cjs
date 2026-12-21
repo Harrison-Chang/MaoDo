@@ -20,8 +20,9 @@ const tabs={stock:[{name:'目錄',id:11,rows:[['毛怪樂園']]},{name:'毛怪�
   orders:[{name:'訂單總表',id:1,rows:head},{name:'訂單明細',id:2,rows:detail},{name:'官網訂單庫存保留',id:3,rows:ledger}],
   products:[{name:'網站同步',id:4,rows:[headers,...products]}]};
 const states=['待確認','待付款','已付款','備貨中','待出貨','已出貨','已完成','已取消'];
+let cleanupReads=false;
 function sheet(t) {
-  return {getName:()=>t.name,getSheetId:()=>t.id,getLastRow:()=>t.name==='訂單總表'||t.name==='官網訂單庫存保留'?1:t.rows.length,
+  return {getName:()=>t.name,getSheetId:()=>t.id,getLastRow:()=>!cleanupReads&&(t.name==='訂單總表'||t.name==='官網訂單庫存保留')?1:t.rows.length,
     getDataRange:()=>({getDisplayValues:()=>t.rows.map(r=>r.map(c=>String(c??'')))}),
     getRange(r,c,n=1,m=1){
       const values=()=>Array.from({length:n},(_,i)=>Array.from({length:m},(_,j)=>t.rows[r-1+i]?.[c-1+j]??''));
@@ -207,8 +208,176 @@ const summary=JSON.parse(warnings[0].slice(warnings[0].indexOf('{')));
 assert.equal(summary.count,10);
 assert.equal(summary.samples.length,5);
 assert.equal(snapshot.version,1);
-assert.equal(snapshot.release,'V539.17');
-assert.equal(run('inventoryVersion53917()'),'正式後台 V539.17');
+assert.equal(snapshot.release,'V539.18');
+assert.equal(run('inventoryVersion53918()'),'正式後台 V539.18');
 console.log('PASS: deducted and open orphan holds, mixed cases, admin guards, whitespace, warning summary and release.');
 console.log('PASS: orphan and blank-status holds, warnings, checkout rejection, recovery and invalid ledger guards.');
 console.log('PASS: reservation, cancellation, shared stock, FEFO, undated lots, expiry sweep, missing quantities, batch inventory, retry and access controls.');
+
+const reviews=()=>run('listHoldReviews53918()');
+const findReview=no=>reviews().find(x=>x.no===no);
+const decide=(view,overrides={})=>runtime.decideHold53918({...view,reason:'verified in sandbox',confirmed:true,...overrides});
+const testNo='MD20261211-9996';
+const testRow=[testNo,skuB,1,false];
+const oneDetail=[testNo,skuB,'毛怪樂園','原味','箱裝8入',1,80,80,''];
+ledger.push(testRow);
+detail.push(oneDetail,[testNo,blank,'毛怪樂園','預購品','預購',2,10,20,'預購']);
+const originalPhysical=JSON.stringify(quantities);
+const review=findReview(testNo);
+assert.equal(review.action,'釋放');
+assert.equal(review.details.length,2);
+assert.equal(getCap(skuA),6);
+signed='';assert.throws(reviews,/未授權/);assert.throws(()=>decide(review),/未授權/);signed='admin@example.test';
+props.delete('PRODUCTION_ADMIN_WRITES');assert.throws(()=>decide(review),/驗收模式/);props.set('PRODUCTION_ADMIN_WRITES','yes');
+assert.throws(()=>decide(review,{confirmed:false}),/請確認/);
+assert.throws(()=>decide(review,{reason:'  '}),/請確認/);
+testRow[3]=true;
+assert.throws(()=>decide(review),/已更新/);
+testRow[3]=false;
+failOrderCommit=true;
+assert.throws(()=>decide(review),/simulated failure/);
+assert.equal(getCap(skuA),6);
+assert.equal(decide(review),true);
+assert.equal(getCap(skuA),14);
+const logRows=tabs.orders.find(t=>t.name==='異常保留核對').rows;
+assert.equal(logRows.length,2);
+assert.equal(JSON.parse(logRows[1][7]).ledger[0][3],false);
+assert.equal(JSON.parse(logRows[1][7]).details[1][8],'預購');
+assert.throws(()=>decide(review),/已更新/);
+assert.equal(logRows.length,2);
+const undo=findReview(testNo);
+assert.equal(undo.action,'還原');
+const competing=create(9,[[skuA,7,10]]);
+assert.throws(()=>decide(undo),/不足/);
+assert.equal(getCap(skuA),7);
+save(competing.orderNo,'已取消');
+assert.equal(decide(undo),true);
+assert.throws(()=>decide(undo),/已更新/);
+assert.equal(getCap(skuA),6);
+assert.equal(JSON.stringify(quantities),originalPhysical);
+assert.equal(decide(findReview(testNo)),true);
+head.push(['待確認',testNo,'','',3,100]);
+assert.equal(getCap(skuA),6);
+assert.ok(!findReview(testNo));
+head.at(-1)[0]='   ';
+assert.equal(getCap(skuA),6);
+testRow[3]=true;
+assert.equal(findReview(testNo).lines[0].paid,true);
+assert.equal(decide(findReview(testNo)),true);
+assert.equal(getCap(skuA),14);
+assert.equal(decide(findReview(testNo)),true);
+assert.equal(getCap(skuA),6);
+head.at(-1)[0]='已出貨';
+assert.equal(getCap(skuA),14);
+assert.equal(JSON.stringify(quantities),originalPhysical);
+console.log('PASS 1B: review, access, write failure, backup, retries, competing checkout, restore, blank and deducted holds.');
+
+const broken='MD20261211-9988';
+ledger.push([broken,skuA,'oops',false]);
+assert.equal(getCap(skuA),null);
+assert.equal(getCap(skuB),null);
+assert.equal(getCap(blank),2);
+assert.equal(findReview(broken).action,'');
+assert.throws(()=>create(10,[[skuA,1,10]]),/庫存尚待確認/);
+assert.throws(()=>run("ensureNoPublicReservation_('"+skuB+"')"),/仍有訂單保留/);
+ledger.at(-1)[1]='';
+assert.equal(getCap(blank),null);
+ledger.pop();
+detail.push([broken,skuB,'品牌','原味','箱裝8入',1,80,80,'']);
+assert.equal(getCap(skuA),null);
+assert.equal(getCap(blank),2);
+assert.throws(()=>decide(findReview(broken),{action:'釋放'}),/不可操作/);
+detail.pop();
+assert.equal(getCap(skuA),14);
+console.log('PASS 1B: invalid quantity, missing SKU, missing allocation, shared quarantine, unrelated SKU and checkout.');
+
+cleanupReads=true;
+const archived=[['備份時間',...detail[0].slice(0,8)]];
+tabs.orders.push({name:'明細刪除備份',id:90,rows:archived});
+const checkNo='MD20261211-9800';
+ledger.push([checkNo,skuA,2,false]);
+detail.push([checkNo,skuA,'測試','原味','單包',2,10,20]);
+const savedRows=JSON.stringify([detail,ledger]);
+run('cleanupOrphanDetails_()');
+assert.equal(JSON.stringify([detail,ledger]),savedRows);
+assert.equal(getCap(skuA),12);
+decide(findReview(checkNo));
+assert.equal(getCap(skuA),14);
+head.push(['待確認',checkNo,'','',2,20]);
+run('cleanupOrphanDetails_()');
+assert.equal(logRows.at(-1)[1],'失效');
+assert.equal(getCap(skuA),12);
+head.pop();
+assert.equal(getCap(skuA),12);
+assert.equal(JSON.stringify([detail,ledger]),savedRows);
+const changedReview=findReview(checkNo);
+detail.at(-1)[5]=1;
+assert.equal(findReview(checkNo).action,'');
+assert.throws(()=>decide(changedReview),/不可操作/);
+assert.equal(getCap(skuA),null);
+detail.at(-1)[5]=2;
+head.push(['已取消',checkNo]);
+assert.equal(getCap(skuA),14);
+assert.equal(JSON.stringify(quantities),originalPhysical);
+console.log('PASS 1B: scheduled cleanup preserves evidence, restored order invalidates decision, partial edit blocks release.');
+const mixNo='MD20261211-9876';
+const mixSku='M01-0991';
+products.push([mixSku,'毛怪樂園','用品類','組合','上架','箱裝/12入',100,'原味組','綜合口味']);
+products[0][7]='原味組';
+tabs.products[0].rows.push(products.at(-1));
+assert.equal(getCap(mixSku),1);
+ledger.push([mixNo,skuA,11,false,mixSku,'原味']);
+detail.push([mixNo,mixSku,'毛怪樂園','組合','箱裝/12入',1,100,100]);
+assert.equal(getCap(mixSku),null);
+assert.equal(getCap(skuA),null);
+assert.equal(getCap(skuB),null);
+assert.equal(getCap(blank),2);
+assert.equal(findReview(mixNo).action,'');
+ledger.at(-1)[2]=12;
+assert.equal(getCap(skuA),2);
+assert.equal(getCap(mixSku),0);
+decide(findReview(mixNo));
+assert.equal(getCap(mixSku),1);
+decide(findReview(mixNo));
+assert.equal(getCap(skuA),2);
+assert.equal(JSON.stringify(quantities),originalPhysical);
+assert.ok(!JSON.stringify(run('publicStockGet_()')).includes(mixNo));
+console.log('PASS 1B: mixed case partial allocation, full release and restore, no audit data in public response.');
+
+const backupNo='MD20261211-9877';
+head.push(['待確認',backupNo,'','',1,10]);
+archived.push(['2026-12-11',backupNo,skuA,'原味','原味','單包',1,10,10,'']);
+ledger.push([backupNo,skuB,1,false]);
+run('cleanupOrphanDetails_()');
+assert.ok(!detail.some(r=>r[0]===backupNo));
+assert.equal(archived.at(-1)[1],backupNo);
+assert.equal(getCap(skuA),null);
+assert.equal(getCap(blank),2);
+console.log('PASS 1B: archive with same totals and different allocation cannot be auto-restored.');
+
+// No browser or live Sheets writes. Exercise the actual dialog callbacks with a minimal DOM.
+const html=fs.readFileSync('tools/orders/Admin.html','utf8');
+new vm.Script(html.split('<script>')[1].split('</script>')[0]);
+const uiSource=html.slice(html.indexOf('function openHoldReviews53918'),html.indexOf('function renderStock532'));
+const element=(tag,textContent='')=>({tag,textContent,style:{},children:[],value:'',
+  append(...items){this.children.push(...items)},replaceChildren(...items){this.children=items},
+  setAttribute(){},showModal(){this.open=true},close(){this.onclose()},remove(){},focus(){},
+  querySelectorAll(t){return this.children.flatMap(c=>[...(c.tag===t?[c]:[]),...c.querySelectorAll(t)])}});
+const body=element('body'),submitted=[];
+let confirmed=false;
+const api={withFailureHandler(fn){this.fail=fn;return this},withSuccessHandler(fn){this.done=fn;return this},
+  listHoldReviews53918(){this.done([review])},decideHold53918(req){submitted.push(req);this.done(true)}};
+vm.runInNewContext(uiSource+';openHoldReviews53918(()=>{})',{
+  el:element,btn:(t,fn)=>({...element('button',t),onclick:fn}),document:{body,createTextNode:t=>element('text',t)},
+  confirm:()=>confirmed,google:{script:{run:api}}});
+const [filter,check,reason]=body.querySelectorAll('input');
+const button=body.querySelectorAll('button').find(x=>x.textContent==='釋放保留');
+assert.ok(button.disabled);
+reason.value='reviewed';reason.oninput();assert.ok(button.disabled);
+check.checked=true;check.onchange();assert.ok(!button.disabled);
+button.onclick();assert.equal(submitted.length,0);
+confirmed=true;button.onclick();assert.equal(submitted.length,1);
+assert.equal(submitted[0].revision,review.revision);
+filter.value='does not exist';filter.oninput();
+assert.equal(body.querySelectorAll('section').length,0);
+console.log('PASS 1B: Admin syntax, review search, reason, checkbox, cancel and confirm callbacks.');
