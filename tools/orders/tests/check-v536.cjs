@@ -51,6 +51,7 @@ function valuesFor(db,address,format) {
     .map(r=>r.slice(col(start),col(last)+1))};
 }
 const warnings=[];
+let uuidSequence=0;
 const sandbox={adminRows,console:{...console,warn:message=>warnings.push(message)},
   CacheService:{getScriptCache:()=>({remove(){}})},
   PropertiesService:{getScriptProperties:()=>({getProperties:()=>Object.fromEntries(props),getProperty:key=>props.get(key),setProperty:(key,value)=>props.set(key,value),deleteProperty:key=>props.delete(key)})},
@@ -58,7 +59,7 @@ const sandbox={adminRows,console:{...console,warn:message=>warnings.push(message
   SpreadsheetApp:{openById:book,flush(){},DataValidationCriteria:{VALUE_IN_LIST:1}},
   Utilities:{base64EncodeWebSafe:x=>x,computeDigest:(_,x)=>x,DigestAlgorithm:{SHA_256:''},
     formatDate:(_,__,p)=>p==='yyyyMMdd'?'20261211':p==='yyyy-MM-dd'?today:'2026/12/11 16:35:00',
-    getUuid:()=>`00000000-0000-4000-8000-000000000028`},
+    getUuid:()=>`00000000-0000-4000-8001-${String(++uuidSequence).padStart(12,'0')}`},
   Sheets:{Spreadsheets:{Values:{get:(db,r,opts)=>valuesFor(db,r,opts?.valueRenderOption),batchGet:(db,{ranges,valueRenderOption})=>({valueRanges:ranges.map(r=>valuesFor(db,r,valueRenderOption))})},
     batchUpdate({requests},database){
       assert.equal(lock.held,true);
@@ -644,6 +645,40 @@ Promise.all([twoTabs(),syncInventory()]).catch(e=>{console.error(e);process.exit
   runtime.publicStockGet_=()=>{runtime.invalidateStock536_();return {n:++builds}};
   assert.throws(()=>runtime.cachedStock53919_(),/已變更/);
   assert.equal(cache.size,0);
+  // Claude N1: busy order lock at write-back must neither drop a good result nor strand the lease.
+  const oldSleep=runtime.Utilities.sleep;runtime.Utilities.sleep=()=>{};
+  cache.clear();lock.held=false;
+  runtime.publicStockGet_=()=>{lock.held=true;return {n:'busy'}};
+  assert.equal(runtime.cachedStock53919_().n,'busy');
+  assert.ok(![...cache.keys()].some(k=>k.endsWith(':lease')));
+  lock.held=false;
+  runtime.publicStockGet_=()=>({n:'next'});
+  assert.equal(runtime.cachedStock53919_().n,'next');
+  cache.clear();
+  runtime.publicStockGet_=()=>{lock.held=true;throw Error('sheet read failed')};
+  assert.throws(()=>runtime.cachedStock53919_(),/sheet read failed/);
+  lock.held=false;
+  assert.ok(![...cache.keys()].some(k=>k.endsWith(':lease')));
+  runtime.publicStockGet_=()=>({n:'after-error'});
+  assert.equal(runtime.cachedStock53919_().n,'after-error');
+  cache.clear();
+  runtime.publicStockGet_=()=>{runtime.invalidateStock536_();return {n:'stale'}};
+  assert.throws(()=>runtime.cachedStock53919_(),/已變更/);
+  const key=run('STOCK_CACHE_53919_');
+  runtime.publicStockGet_=()=>{
+    cache.set(key+':owner','next');
+    cache.set(key+':next:lease','1');
+    return {n:'obsolete'};
+  };
+  assert.throws(()=>runtime.cachedStock53919_(),/已變更/);
+  assert.equal(cache.get(key+':owner'),'next');
+  assert.equal(cache.get(key+':next:lease'),'1');
+  let waits=0;
+  runtime.Utilities.sleep=()=>{if(++waits===9)cache.set(key,JSON.stringify({n:'ready'}))};
+  assert.equal(runtime.cachedStock53919_().n,'ready');
+  assert.equal(waits,9);
+  runtime.Utilities.sleep=oldSleep;
+  console.log('PASS N1/N3: busy success, failed read, next owner protected, final wait hit.');
   runtime.CacheService=original;runtime.publicStockGet_=real;
   console.log('PASS: cache reuse, rebuild outside lock, concurrent invalidation.');
 }
