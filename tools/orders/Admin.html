@@ -443,7 +443,7 @@ function openHoldReviews53918(reload){
   filter.setAttribute('aria-label',filter.placeholder);
   filter.style.width='min(100%,360px)';
   msg.setAttribute('role','status');
-  body.append(el('p','請核對原始單據及扣庫紀錄。釋放只解除保留，還原只重新保留，兩者都不會增減實體庫存。一般取消請至訂單管理。'),filter,refresh,msg,list);
+  body.append(el('p','請核對原始單據及扣庫紀錄。釋放只解除保留，還原只重新保留，兩者都不會增減實體庫存。僅在確認缺單明細無須保留後才解除隔離，可恢復隔離。一般取消請至訂單管理。'),filter,refresh,msg,list);
   dialog.append(top,body);
   document.body.append(dialog);
   dialog.oncancel=e=>{if(busy)e.preventDefault()};
@@ -474,7 +474,7 @@ function openHoldReviews53918(reload){
     for(const r of found){
       const card=el('section');
       card.style.cssText='border:1px solid #c8ded9;border-radius:14px;padding:16px;margin:12px 0';
-      card.append(el('strong',(r.no||'缺少單號')+' ｜ '+(r.released?'已釋放':r.action?'保留中':'需人工查核')),el('p',r.reasons.join('、')));
+      card.append(el('strong',(r.no||'缺少單號')+' ｜ '+(r.action==='恢復隔離'?'已解除隔離':r.action==='解除隔離'?'缺單隔離':r.released?'已釋放':r.action?'保留中':'需人工查核')),el('p',r.reasons.join('、')));
       for(const x of r.lines) card.append(el('div',(x.sku||'缺 SKU')+' '+x.name+' × '+String(x.qty===''?'待確認':x.qty)+' ｜ '+(x.paid?'已標記扣帳':'未標記扣帳')+(x.bundle?' ｜ 混搭 '+x.bundle:'')));
       card.append(el('p',r.marker?'有出貨扣庫紀錄':'未查到出貨扣庫紀錄'));
       if(r.details.length){
@@ -491,7 +491,7 @@ function openHoldReviews53918(reload){
         label.style.display='block';
         const apply=btn(r.action+'保留',()=>{
           if(busy||!check.checked||!reason.value.trim()){reason.focus();return}
-          if(!confirm('確認'+r.action+' '+r.no+' 的全部保留？\n'+(r.action==='釋放'?'可售庫存可能增加。':'可售庫存可能減少。')+'不會修改實體庫存。'))return;
+          if(!confirm('確認'+r.action+' '+r.no+' 的全部品項？\n'+(['釋放','解除隔離'].includes(r.action)?'可售庫存可能增加。':'可售庫存可能減少。')+'不會修改實體庫存。'))return;
           wait(true);changed=true;msg.textContent='正在儲存核對結果…';
           google.script.run.withFailureHandler(fail).withSuccessHandler(()=>{wait(false);load()})
             .decideHold53918({no:r.no,revision:r.revision,action:r.action,reason:reason.value.trim(),confirmed:true});
@@ -1042,9 +1042,9 @@ function renderStoreSettings53915(panel,settings){
     check.disabled=true;jobs.textContent='讀取中…';
     try{
       const result=await productMediaCall('orderMailSummary53919');
-      jobs.replaceChildren(el('p',Object.entries(result.counts).map(([k,v])=>k+' '+v+' 筆').join(' ｜ ')||'暫無通知紀錄'));
+      jobs.replaceChildren(el('p',Object.entries(result.counts).map(([k,v])=>k+' '+v+' 筆').join(' ｜ ')||'暫無通知紀錄'));for(const w of result.warnings||[])jobs.append(el('strong','⚠ '+w));
       for(const row of result.attention)jobs.append(el('div',row.join(' ｜ ')));
-      jobs.append(el('small','顯示最近 50 筆未完成通知。已寄代表已交寄，待查請核對寄件備份，避免重寄。'));
+      jobs.append(el('small','顯示最近 50 筆未完成通知。已寄代表已交寄。只有寄送前檢查失敗會重試，最多嘗試 3 次。寄信時發生例外直接列為待查，請核對寄件備份，不會自動重寄。'));
     }catch(error){jobs.textContent=error.message}finally{check.disabled=false}
   });
   section.append(el('h2','商城配送與通知'),pickupLabel,homeLabel,notifyLabel,save,feedback,check,jobs);
