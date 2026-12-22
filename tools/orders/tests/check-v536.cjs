@@ -479,6 +479,14 @@ console.log('PASS 4: quota, mail outside order lock, overlapping trigger, ambigu
   assert.ok(summary.warnings.some(w=>w.includes('待寄通知超過 10 分鐘')));
   runtime.ContentService={createTextOutput:t=>({setMimeType(){return t}}),MimeType:{JSON:1}};
   const pay=(n,qty)=>JSON.stringify({requestId:opId(n),nickname:'隔離測試',delivery:'home',shippingFee:145,items:[{key:'sku:'+blank,qty,price:90}]});
+  const queryPost=q=>JSON.parse(runtime.doPost({postData:{contents:JSON.stringify({lookup:q})}}));
+  const beforeQuery=JSON.stringify(tabs);
+  const absentQuery=queryPost(JSON.parse(pay(987,1)));
+  assert.equal(absentQuery.notFound,true);
+  assert.equal(absentQuery.lookupId,opId(987));
+  assert.equal(queryPost(JSON.parse(pay(51,1))).ok,true);
+  assert.equal(JSON.stringify(tabs),beforeQuery);
+  console.log('PASS lookup envelope: missing and present requests never write.');
   const removedHead=head.pop();
   const missing=JSON.parse(runtime.doPost({postData:{contents:pay(51,1)}}));
   head.push(removedHead);
@@ -501,6 +509,16 @@ browser.stockByKey.set('x',{id:'X'});browser.cart=[{key:'x',qty:2}];
 for(const amount of [1610,2499,2500,4999,5000,5400])for(const grams of [4500,4501,null]){
   browser.shippingConfig.weights.set('X',grams);
   const q=browser.cartShipping(amount);
+  const fields={};
+  browser.$=id=>fields[id]??={};
+  Object.assign(browser,{sending:false,pendingOrder:null,deliveryChoice:'pickup',ntd:String});
+  vm.runInContext(snippet('function renderShipping','function drawCart'),browser);
+  browser.renderShipping(amount);
+  assert.equal(fields.deliveryPickup.disabled,!q.pickupAllowed);
+  assert.equal(fields.pickupShippingProgress.textContent.includes('免運'),q.pickupAllowed);
+  assert.equal(fields.pickupFee.textContent==='',!q.pickupAllowed);
+  assert.equal(fields.deliveryHome.checked,!q.pickupAllowed);
+  assert.ok(fields.homeShippingProgress.textContent.includes('免運'));
   for(const method of ['home','pickup']){
     const quote=()=>runtime.quoteShipping53915_(method,amount,[['X',0,0,0,2]],browser.shippingConfig.weights,{pickupFreeShipping:2500,homeFreeShipping:5000});
     if(method==='pickup'&&!q.pickupAllowed)assert.throws(quote,/重量|公斤/);
@@ -528,6 +546,12 @@ function tab(){
     cartShipping:()=>({homeFee:145}),deliveryChoice:'home',ntd:String,
     fetch:async(_,opts)=>{
       const req=JSON.parse(opts.body);posts.push(req);
+      if(req.lookup){
+        assert.equal(req.items,undefined);
+        if(legacyLookup)return {ok:true,json:async()=>({ok:false,rejected:true})};
+        const lookupId=req.lookup.requestId;
+        return {ok:true,json:async()=>({lookupId,...(receipts.get(lookupId)||{notFound:true})})};
+      }
       if(!receipts.has(req.requestId)&&!req.checkOnly)receipts.set(req.requestId,{ok:true,orderNo:'MD20261211-0001',count:1,total:50});
       if(offlineOnce){offlineOnce=false;throw Error('response lost')}
       return {ok:true,json:async()=>receipts.get(req.requestId)||{notFound:true}};
@@ -535,6 +559,7 @@ function tab(){
   vm.runInContext(snippet('const cartKey=','const legacyKeyOf=')+snippet('function supportExit(', "$('copyNo').onclick="),env);
   return {submit:get('submitOrder').onclick,run:s=>vm.runInContext(s,env),listeners};
 }
+let legacyLookup=true;
 async function twoTabs(){
   const a=tab(),b=tab();
   await Promise.all([a.submit(),a.submit(),b.submit()]);
@@ -544,7 +569,13 @@ async function twoTabs(){
   assert.equal(reopened.run('pendingOrder.requestId'),posts[0].requestId);
   await reopened.submit();
   assert.equal(posts[1].checkOnly,true);
-  assert.equal(posts[1].requestId,posts[0].requestId);
+  assert.equal(posts[1].lookup.requestId,posts[0].requestId);
+  assert.equal(reopened.run('pendingOrder.requestId'),posts[0].requestId);
+  assert.equal(posts.length,2);
+  legacyLookup=false;
+  await reopened.submit();
+  assert.equal(posts.length,3);
+  assert.equal(receipts.size,1);
   a.listeners.storage({key:'maodo-cart-v4'});
   assert.equal(a.run('cart.length'),0);
   await a.run("commitCart(cartRev,[{key:'sku:X',qty:1}],null)");
@@ -554,6 +585,15 @@ async function twoTabs(){
   await b.submit();
   assert.equal(receipts.size,2);
   assert.notEqual(posts.at(-1).requestId,posts[0].requestId);
+  const missing={...posts.at(-1),requestId:opId(998)};
+  await b.run("commitCart(cartRev,[{key:'sku:X',qty:1}],"+JSON.stringify(missing)+")");
+  const start=posts.length;
+  await b.submit();
+  assert.equal(posts.length,start+2);
+  assert.equal(posts[start].lookup.requestId,missing.requestId);
+  assert.equal(posts[start+1].requestId,missing.requestId);
+  assert.equal(receipts.size,3);
+  console.log('PASS retry: legacy rejection keeps pending, confirmed missing retries once with same ID.');
   console.log('PASS 2/5: two tabs, double click, response loss, reopen, retry lookup, stale edits and new order.');
 }
 const rowsBefore=runtime.listTestOrders();
@@ -674,9 +714,17 @@ Promise.all([twoTabs(),syncInventory()]).catch(e=>{console.error(e);process.exit
   assert.equal(cache.get(key+':owner'),'next');
   assert.equal(cache.get(key+':next:lease'),'1');
   let waits=0;
-  runtime.Utilities.sleep=()=>{if(++waits===9)cache.set(key,JSON.stringify({n:'ready'}))};
+  runtime.Utilities.sleep=()=>{if(++waits===20)cache.set(key,JSON.stringify({n:'ready'}))};
   assert.equal(runtime.cachedStock53919_().n,'ready');
-  assert.equal(waits,9);
+  assert.equal(waits,20);
+  for(const delay of [2250,3000,3750,4750,5000,5250]){
+    cache.delete(key);let elapsed=0;
+    runtime.Utilities.sleep=ms=>{elapsed+=ms;if(elapsed>=delay)cache.set(key,JSON.stringify({n:'ready'}))};
+    if(delay<=5000)assert.equal(runtime.cachedStock53919_().n,'ready');
+    else assert.throws(()=>runtime.cachedStock53919_(),/更新中/);
+    assert.equal(elapsed,Math.min(delay,5000));
+  }
+  console.log('PASS stock wait: slow reads through 5s and timeout beyond budget.');
   runtime.Utilities.sleep=oldSleep;
   console.log('PASS N1/N3: busy success, failed read, next owner protected, final wait hit.');
   runtime.CacheService=original;runtime.publicStockGet_=real;
