@@ -1194,38 +1194,47 @@ function orderDate536_(value) {
 
 const STOCK_CACHE_53919_='maoDo:public-stock:53919b';
 function cachedStock53919_(){
-  const cache=CacheService.getScriptCache(),key=STOCK_CACHE_53919_,lease=key+':lease';
+  const cache=CacheService.getScriptCache(),key=STOCK_CACHE_53919_,owner=key+':owner';
   const lock=LockService.getScriptLock(),token=Utilities.getUuid();
+  // Only the lock holder replaces the pointer. Each reader can safely release its own lease.
+  const lease=id=>key+':'+id+':lease';
+  const busy=()=>{const id=cache.get(owner);return !!id&&!!cache.get(lease(id));};
+  let claimed=false;
   for(let n=0;n<9;n++){
     const hit=cache.get(key);
     if(hit)return JSON.parse(hit);
-    if(!cache.get(lease)&&lock.tryLock(100)){
+    if(!busy()&&lock.tryLock(100)){
       try{
         const ready=cache.get(key);
         if(ready)return JSON.parse(ready);
-        if(!cache.get(lease)){cache.put(lease,token,30);break;}
+        if(!busy()){
+          cache.put(lease(token),'1',30);
+          cache.put(owner,token,30);
+          claimed=true;
+          break;
+        }
       }finally{lock.releaseLock();}
     }
     Utilities.sleep(250);
   }
-  if(cache.get(lease)!==token)throw Error('庫存更新中，請稍後重試');
-  let result;
-  try{result=publicStockGet_();}
-  finally{
-    if(lock.tryLock(250)){
-      try{
-        if(cache.get(lease)===token){
-          cache.remove(lease);
-          if(result)cache.put(key,JSON.stringify(result),12);
-        }else result=null;
-      }finally{lock.releaseLock();}
-    }else result=null;
+  if(!claimed){
+    const ready=cache.get(key);
+    if(ready)return JSON.parse(ready);
+    throw Error('庫存更新中，請稍後重試');
   }
-  if(!result)throw Error('庫存已變更，請重新確認');
-  return result;
+  try{
+    const result=publicStockGet_();
+    const locked=lock.tryLock(250);
+    try{
+      if(cache.get(owner)!==token||!cache.get(lease(token)))throw Error('庫存已變更，請重新確認');
+      // A competing order may own the lock. Never publish an unlocked snapshot to other readers.
+      if(locked)cache.put(key,JSON.stringify(result),12);
+      return result;
+    }finally{if(locked)lock.releaseLock();}
+  }finally{cache.remove(lease(token));}
 }
 function invalidateStock536_() {
-  try {const c=CacheService.getScriptCache();c.remove(STOCK_CACHE_53919_+':lease');c.remove(STOCK_CACHE_53919_);}
+  try {const c=CacheService.getScriptCache();c.remove(STOCK_CACHE_53919_+':owner');c.remove(STOCK_CACHE_53919_);}
   catch (error) {console.warn(error.message);}
 }
 
