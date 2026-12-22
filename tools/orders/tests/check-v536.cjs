@@ -53,7 +53,7 @@ function valuesFor(db,address,format) {
 const warnings=[];
 const sandbox={adminRows,console:{...console,warn:message=>warnings.push(message)},
   CacheService:{getScriptCache:()=>({remove(){}})},
-  PropertiesService:{getScriptProperties:()=>({getProperties:()=>Object.fromEntries(props),getProperty:key=>props.get(key),setProperty:(key,value)=>props.set(key,value)})},
+  PropertiesService:{getScriptProperties:()=>({getProperties:()=>Object.fromEntries(props),getProperty:key=>props.get(key),setProperty:(key,value)=>props.set(key,value),deleteProperty:key=>props.delete(key)})},
   Session:{getActiveUser:()=>({getEmail:()=>signed})},LockService:{getScriptLock:()=>lock},
   SpreadsheetApp:{openById:book,flush(){},DataValidationCriteria:{VALUE_IN_LIST:1}},
   Utilities:{base64EncodeWebSafe:x=>x,computeDigest:(_,x)=>x,DigestAlgorithm:{SHA_256:''},
@@ -133,6 +133,14 @@ assert.equal(save(second.orderNo,'已出貨').ok,true);
 assert.equal(stockWrites,1);
 assert.equal(getCap(skuA),10);
 assert.equal(ledger.filter(row=>row[0]===second.orderNo&&row[3]===true).length,2);
+{
+  const original=ledger.slice(),writes=stockWrites;
+  ledger.splice(0,ledger.length,...original.filter(r=>r[0]!==second.orderNo));
+  assert.throws(()=>save(second.orderNo,'已完成'),/尚未確認出貨扣帳/);
+  assert.equal(stockWrites,writes);
+  ledger.splice(0,ledger.length,...original);
+  console.log('PASS: legacy shipped order without ledger cannot complete or deduct again.');
+}
 assert.equal(save(second.orderNo,'已完成').ok,true);
 signed='';assert.throws(()=>run('listExpiryLots536()'),/未授權/);signed='admin@example.test';
 props.delete('PRODUCTION_ADMIN_WRITES');assert.throws(()=>run(`receiveStockLot536({})`),/驗收模式/);props.set('PRODUCTION_ADMIN_WRITES','yes');
@@ -303,7 +311,16 @@ ledger.pop();
 detail.push([broken,skuB,'品牌','原味','箱裝8入',1,80,80,'']);
 assert.equal(getCap(skuA),null);
 assert.equal(getCap(blank),2);
-assert.throws(()=>decide(findReview(broken),{action:'釋放'}),/不可操作/);
+assert.throws(()=>decide(findReview(broken),{action:'釋放'}),/已更新/);
+assert.equal(findReview(broken).action,'解除隔離');
+decide(findReview(broken));
+assert.equal(getCap(skuA),14);
+detail.at(-1)[5]=2;
+assert.equal(getCap(skuA),null);
+detail.at(-1)[5]=1;
+decide(findReview(broken));
+assert.equal(getCap(skuA),null);
+logRows.splice(1,logRows.length-1,...logRows.slice(1).filter(r=>r[0]!==broken));
 detail.pop();
 assert.equal(getCap(skuA),14);
 console.log('PASS 1B: invalid quantity, missing SKU, missing allocation, shared quarantine, unrelated SKU and checkout.');
@@ -353,7 +370,9 @@ assert.equal(findReview(mixNo).action,'');
 ledger.at(-1)[2]=12;
 assert.equal(getCap(skuA),2);
 assert.equal(getCap(mixSku),0);
-decide(findReview(mixNo));
+const staleMix=findReview(mixNo);
+decide(staleMix);
+assert.throws(()=>decide(staleMix),/已更新/);
 assert.equal(getCap(mixSku),1);
 decide(findReview(mixNo));
 assert.equal(getCap(skuA),2);
@@ -422,6 +441,54 @@ runtime.runMailWorker53919_();
 assert.equal(mailRows.at(-1)[2],'待查');
 assert.equal(runtime.orderMailSummary53919().counts['待查'],2);
 console.log('PASS 4: quota, mail outside order lock, overlapping trigger, ambiguous send, stale claim.');
+
+{
+  const record=['MD20261211-8888',1,'失敗',3,1,'',''];
+  mailRows.push(record);
+  runtime.runMailWorker53919_();
+  assert.equal(record[2],'待查');
+  assert.ok(runtime.orderMailSummary53919().warnings.some(x=>x.includes('人工核對')));
+  console.log('PASS: three preflight failures require manual review.');
+}
+// Claude follow-up: lock-busy write-back, no recipients, support-required responses.
+{
+  const withLockBusyAfterSend=m=>{sent.push(m.subject);lock.held=true;};
+  const o=create(50,[[blank,1,90]]);
+  const before=sent.length;
+  runtime.MailApp.sendEmail=withLockBusyAfterSend;
+  runtime.runMailWorker53919_();
+  lock.held=false;
+  assert.equal(sent.length,before+1);
+  assert.equal(mailRows.find(r=>r[0]===o.orderNo)[2],'寄送中');
+  assert.ok([...props.keys()].some(k=>k.startsWith('MAIL_SENT_')));
+  runtime.MailApp.sendEmail=()=>{throw Error('must not resend')};
+  runtime.runMailWorker53919_();
+  assert.equal(mailRows.find(r=>r[0]===o.orderNo)[2],'已寄');
+  assert.ok(![...props.keys()].some(k=>k.startsWith('MAIL_SENT_')));
+  assert.equal(sent.length,before+1);
+  props.set('ADMIN_EMAILS','');
+  const o2=create(51,[[blank,1,90]]);
+  runtime.runMailWorker53919_();
+  assert.equal(mailRows.find(r=>r[0]===o2.orderNo)[2],'待寄');
+  assert.throws(()=>runtime.orderMailSummary53919(),/未授權/);
+  assert.ok(warnings.some(w=>w.includes('收件人')));
+  props.set('ADMIN_EMAILS','admin@example.test');
+  mailRows.find(r=>r[0]===o2.orderNo)[4]=Date.now()-700000;
+  const summary=runtime.orderMailSummary53919();
+  assert.ok(summary.warnings.some(w=>w.includes('待寄通知超過 10 分鐘')));
+  runtime.ContentService={createTextOutput:t=>({setMimeType(){return t}}),MimeType:{JSON:1}};
+  const pay=(n,qty)=>JSON.stringify({requestId:opId(n),nickname:'隔離測試',delivery:'home',shippingFee:145,items:[{key:'sku:'+blank,qty,price:90}]});
+  const removedHead=head.pop();
+  const missing=JSON.parse(runtime.doPost({postData:{contents:pay(51,1)}}));
+  head.push(removedHead);
+  assert.equal(missing.needsSupport,true);assert.equal(missing.rejected,false);assert.match(missing.message,/人工核對/);
+  const conflict=JSON.parse(runtime.doPost({postData:{contents:pay(50,2)}}));
+  assert.equal(conflict.needsSupport,true);assert.equal(conflict.rejected,false);assert.match(conflict.message,/識別碼已使用/);
+  const normal=JSON.parse(runtime.doPost({postData:{contents:JSON.stringify({requestId:'bad'})}}));
+  assert.equal(normal.rejected,true);assert.ok(!normal.needsSupport);
+  runtime.MailApp.sendEmail=m=>{assert.equal(lock.held,false);sent.push(m.subject);};
+  console.log('PASS Claude follow-up: lock-busy write-back reconciled without resend, recipient warning, support-required responses.');
+}
 const front=fs.readFileSync('catalog.js','utf8');
 new vm.Script(front);
 const snippet=(a,b)=>front.slice(front.indexOf(a),front.indexOf(b,front.indexOf(a)));
@@ -464,7 +531,7 @@ function tab(){
       if(offlineOnce){offlineOnce=false;throw Error('response lost')}
       return {ok:true,json:async()=>receipts.get(req.requestId)||{notFound:true}};
     }});
-  vm.runInContext(snippet('const cartKey=','const legacyKeyOf=')+snippet('async function postOrder(', "$('copyNo').onclick="),env);
+  vm.runInContext(snippet('const cartKey=','const legacyKeyOf=')+snippet('function supportExit(', "$('copyNo').onclick="),env);
   return {submit:get('submitOrder').onclick,run:s=>vm.runInContext(s,env),listeners};
 }
 async function twoTabs(){
@@ -566,3 +633,28 @@ async function syncInventory(){
   console.log('PASS: admin stock update, preserve open edit before and during sync.');
 }
 Promise.all([twoTabs(),syncInventory()]).catch(e=>{console.error(e);process.exitCode=1});
+
+{
+  const cache=new Map(),original=runtime.CacheService,real=runtime.publicStockGet_;
+  runtime.CacheService={getScriptCache:()=>({get:k=>cache.get(k),put:(k,v)=>cache.set(k,v),remove:k=>cache.delete(k)})};
+  let builds=0;
+  runtime.publicStockGet_=()=>{assert.equal(lock.held,false);return {n:++builds}};
+  for(let i=0;i<50;i++)assert.equal(runtime.cachedStock53919_().n,1);
+  runtime.invalidateStock536_();
+  runtime.publicStockGet_=()=>{runtime.invalidateStock536_();return {n:++builds}};
+  assert.throws(()=>runtime.cachedStock53919_(),/已變更/);
+  assert.equal(cache.size,0);
+  runtime.CacheService=original;runtime.publicStockGet_=real;
+  console.log('PASS: cache reuse, rebuild outside lock, concurrent invalidation.');
+}
+
+async function migrateConflict(){
+  const original=[{key:'old',qty:1}],env=vm.createContext({cart:original,pendingOrder:null,products:[{}],keyOf:()=>'sku:A',legacyKeyOf:()=>'old',
+    saveCart:async next=>{assert.equal(next[0].key,'sku:A');throw Error('stale')}});
+  vm.runInContext(front.split('\n').find(s=>s.startsWith('async function migrateCart(')),env);
+  await assert.rejects(env.migrateCart(),/stale/);
+  assert.equal(original[0].key,'old');
+  assert.equal(env.cart,original);
+  console.log('PASS: cart migration conflict preserves original state.');
+}
+migrateConflict().catch(e=>{console.error(e);process.exitCode=1});
