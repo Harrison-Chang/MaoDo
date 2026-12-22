@@ -22,9 +22,7 @@ function doGet(e) {
   }
   if (e?.parameter?.stock === '1') {
     try {
-      const cache=CacheService.getScriptCache(), cached=cache.get('maoDo:public-stock:53919');
-      result=cached?JSON.parse(cached):publicStockGet_();
-      if (!cached) cache.put('maoDo:public-stock:53919',JSON.stringify(result),5);
+      result=cachedStock53919_();
       try {result.storefront=storefrontMeta53917_();}catch(error){console.warn(error.message);}
     } catch (error) {
       console.error(error.message);
@@ -33,8 +31,10 @@ function doGet(e) {
   }
   return ContentService.createTextOutput(JSON.stringify(result)).setMimeType(ContentService.MimeType.JSON);
 }
-function doPost(e){let result;try{result=createOrder_(JSON.parse(e.postData.contents));}catch(err){result={ok:false,rejected:!!err.publicMessage,message:err.publicMessage||'暫時無法送單，請保留購物車並重試。'};}return ContentService.createTextOutput(JSON.stringify(result)).setMimeType(ContentService.MimeType.JSON)}
+function doPost(e){let result;try{result=createOrder_(JSON.parse(e.postData.contents));}catch(err){result={ok:false,rejected:!!err.publicMessage&&!err.needsSupport,...(err.needsSupport?{needsSupport:true}:{}),message:err.publicMessage||'暫時無法送單，請保留購物車並重試。'};}return ContentService.createTextOutput(JSON.stringify(result)).setMimeType(ContentService.MimeType.JSON)}
 function reject_(message){const e=new Error(message);e.publicMessage=message;throw e}
+// A retry that can never succeed on its own: tell the customer to contact support instead of looping.
+function needsSupport_(message,detail){const e=new Error(message+(detail?'｜'+detail:''));e.publicMessage=message;e.needsSupport=true;throw e}
 function createOrder_(p){
  if(!p||typeof p.requestId!=='string'||!/^[a-f0-9-]{36}$/i.test(p.requestId)||!Array.isArray(p.items)||p.items.length<1||p.items.length>100)reject_('訂單格式不正確');
  const nickname=typeof p.nickname==='string'?p.nickname.trim():'';
@@ -52,14 +52,14 @@ function createOrder_(p){
  const fresh=freshOrderHeaders536_(book);
  const previous=fresh.rows;
  const matchesByRequest=previous.filter(r=>r[10]===p.requestId);
- if(matchesByRequest.length>1)throw Error('Duplicate request records');
+ if(matchesByRequest.length>1)needsSupport_('此訂單需人工核對，請聯繫官方 LINE，並提供送單時間與 LINE 暱稱。','Duplicate request records');
  const old=matchesByRequest[0];
- if(old&&!old[1])throw Error('Order number missing');
- if(old){if(old[11]!==digest)throw Error('送單識別碼已使用，請勿修改原請求');return {ok:true,orderNo:old[1],date:orderDate536_(old[2]),count:old[4],total:old[5],shipping:old[6]||'',shippingFee:FEES_[old[6]]??null,grandTotal:typeof old[7]==='number'?old[7]:null}}
+ if(old&&!old[1])needsSupport_('此訂單需人工核對，請聯繫官方 LINE，並提供送單時間與 LINE 暱稱。','Order number missing');
+ if(old){if(old[11]!==digest)needsSupport_('送單識別碼已使用，請勿修改原請求；如需協助請聯繫官方 LINE。');return {ok:true,orderNo:old[1],date:orderDate536_(old[2]),count:old[4],total:old[5],shipping:old[6]||'',shippingFee:FEES_[old[6]]??null,grandTotal:typeof old[7]==='number'?old[7]:null}}
  // An order header may be manually removed. Do not create a second order on retry.
  const requestLog='官網送單索引',requestFields=['請求識別碼','訂單編號'];
  if(readOptionalStockTab_(book,requestLog,requestFields).some(x=>x.row[0]===p.requestId))
-   throw Error('Missing order header for existing request');
+   needsSupport_('此訂單需人工核對，請聯繫官方 LINE，並提供送單時間與 LINE 暱稱。','Missing order header for existing request');
  if(p.checkOnly===true)return {ok:false,notFound:true};
  if(!['pickup','home'].includes(p.delivery))reject_('請重新整理並選擇配送方式');
  const now=new Date(),date=Utilities.formatDate(now,'Asia/Taipei','yyyy/MM/dd HH:mm:ss'),day=Utilities.formatDate(now,'Asia/Taipei','yyyyMMdd');
@@ -319,7 +319,7 @@ function publicStockSnapshot_(config, book, orderRows, catalogueRows, ix, fresh)
   for (const [sku, product] of state.products) {
     const link = state.links.get(sku);
     if(state.blocked.has(sku)){available.set(sku,null);continue;}
-    if (link || product.stockCandidate || state.reserved.has(sku) || state.stopped.has(sku)) {
+    if (link || product.stockCandidate || state.ledgerSkus.has(sku) || state.stopped.has(sku)) {
       available.set(sku, state.stopped.has(sku) ? 0 : !link || link.pool.qty===null ? null : Math.floor(link.pool.available / link.factor));
     }
   }
@@ -876,6 +876,8 @@ function integratedStockState_(config, orders, orderRows, catalogueRows, ix, fre
   const {ledger}=data;
   const review=inspectHolds53918_(data);
   const ledgerRows=review.active;
+  // Keep the same public SKU coverage for cancelled/released lines without reserving stock.
+  const ledgerSkus=new Set(data.ledgerRows.map(r=>r[1]).filter(Boolean));
   const bundleHolds = new Set();
   const reserved = publicStockPending_(orderRows, ledgerRows, bundleHolds);
   const {matches:physical,extras,sheetIds}=readPhysicalRows_(source);
@@ -975,7 +977,7 @@ function integratedStockState_(config, orders, orderRows, catalogueRows, ix, fre
     blocked.add(id);
     plan.available=null;
   }
-  return {source,ledger,reserved,stopped,manual,products,pools,links,mixed,bundleHolds,blocked};
+  return {source,ledger,ledgerSkus,reserved,stopped,manual,products,pools,links,mixed,bundleHolds,blocked};
 }
 
 function productionStockForAdmin_() {
@@ -1190,8 +1192,40 @@ function orderDate536_(value) {
   return String(value);
 }
 
+const STOCK_CACHE_53919_='maoDo:public-stock:53919b';
+function cachedStock53919_(){
+  const cache=CacheService.getScriptCache(),key=STOCK_CACHE_53919_,lease=key+':lease';
+  const lock=LockService.getScriptLock(),token=Utilities.getUuid();
+  for(let n=0;n<9;n++){
+    const hit=cache.get(key);
+    if(hit)return JSON.parse(hit);
+    if(!cache.get(lease)&&lock.tryLock(100)){
+      try{
+        const ready=cache.get(key);
+        if(ready)return JSON.parse(ready);
+        if(!cache.get(lease)){cache.put(lease,token,30);break;}
+      }finally{lock.releaseLock();}
+    }
+    Utilities.sleep(250);
+  }
+  if(cache.get(lease)!==token)throw Error('庫存更新中，請稍後重試');
+  let result;
+  try{result=publicStockGet_();}
+  finally{
+    if(lock.tryLock(250)){
+      try{
+        if(cache.get(lease)===token){
+          cache.remove(lease);
+          if(result)cache.put(key,JSON.stringify(result),12);
+        }else result=null;
+      }finally{lock.releaseLock();}
+    }else result=null;
+  }
+  if(!result)throw Error('庫存已變更，請重新確認');
+  return result;
+}
 function invalidateStock536_() {
-  try {CacheService.getScriptCache().remove('maoDo:public-stock:53919');}
+  try {const c=CacheService.getScriptCache();c.remove(STOCK_CACHE_53919_+':lease');c.remove(STOCK_CACHE_53919_);}
   catch (error) {console.warn(error.message);}
 }
 
@@ -1737,6 +1771,7 @@ function quoteShipping53915_(delivery,subtotal,lines,weights,settings){
   return {label,fee,total:Math.round((subtotal+fee)*100)/100};
 }
 const MAIL_QUEUE_53919_='官網訂單通知';
+const SENT_MARK_53919_='MAIL_SENT_';
 const MAIL_COLUMNS_53919_=['訂單編號','件數','狀態','嘗試次數','更新毫秒','領取編號','結果'];
 function mailJobs53919_(book){
   return readOptionalStockTab_(book,MAIL_QUEUE_53919_,MAIL_COLUMNS_53919_);
@@ -1749,7 +1784,12 @@ function orderMailSummary53919(){
   const jobs=mailJobs53919_(orderBookForAdmin_()).reverse();
   const counts={};
   for(const {row} of jobs) counts[row[2]]=(counts[row[2]]||0)+1;
-  return {counts,attention:jobs.filter(x=>x.row[2]!=='已寄').slice(0,50).map(x=>[x.row[0],x.row[2],x.row[6]])};
+  const warnings=[],props=PropertiesService.getScriptProperties();
+  if(!(props.getProperty('ADMIN_EMAILS')||'').split(',').some(x=>/^[^@\s,]+@[^@\s,]+\.[^@\s,]+$/.test(x.trim())))warnings.push('沒有有效的通知收件人，待寄通知不會寄出');
+  if(jobs.some(x=>x.row[2]==='待寄'&&Date.now()-Number(x.row[4])>600000))warnings.push('有待寄通知超過 10 分鐘，請檢查觸發器、收件人與每日配額');
+  if(jobs.some(x=>x.row[2]==='失敗'&&Number(x.row[3])>=3))warnings.push('有通知失敗滿 3 次，不會自動再試');
+  if(counts['待查'])warnings.push('有 '+counts['待查']+' 筆通知待人工核對，不會自動重寄');
+  return {counts,warnings,attention:jobs.filter(x=>x.row[2]!=='已寄').slice(0,50).map(x=>[x.row[0],x.row[2],x.row[6]])};
 }
 
 // Owner-only worker. Exclude this block from the visitor-executed admin snapshot.
@@ -1758,15 +1798,16 @@ function installMailWorker53919(){
   if(!ScriptApp.getProjectTriggers().some(t=>t.getHandlerFunction()==='runMailWorker53919_'))
     ScriptApp.newTrigger('runMailWorker53919_').timeBased().everyMinutes(1).create();
 }
-function mailLocked53919_(fn){
+function mailLocked53919_(fn,waitMs=3000){
   const lock=LockService.getScriptLock();
-  if(!lock.tryLock(3000))return null;
+  if(!lock.tryLock(waitMs))return null;
   try{return fn(orderBookForAdmin_());}finally{lock.releaseLock();}
 }
 function runMailWorker53919_(){
-  if(!storeSettings53915_().notifyOrders)return;
+  const enabled=storeSettings53915_().notifyOrders;
   const props=PropertiesService.getScriptProperties(), settings=props.getProperties();
   const recipients=[...new Set((settings.ADMIN_EMAILS||'').split(',').map(x=>x.trim()).filter(x=>/^[^@\s,]+@[^@\s,]+\.[^@\s,]+$/.test(x)))];
+  if(enabled&&!recipients.length)console.warn("沒有有效的通知收件人，請檢查 ADMIN_EMAILS");
   const quota=MailApp.getRemainingDailyQuota();
   const claimed=mailLocked53919_(book=>{
     const jobs=mailJobs53919_(book),seen=new Set(jobs.map(x=>x.row[0]));
@@ -1784,12 +1825,20 @@ function runMailWorker53919_(){
     for(const key of legacy)props.deleteProperty(key);
     if(!jobs.length)return [];
     const tab=book.getSheetByName(MAIL_QUEUE_53919_), edits=[],selected=[],now=Date.now();
-    const limit=recipients.length?Math.min(10,Math.floor(quota/recipients.length)):0;
-    const duplicate=new Set(),ids=new Set();
+    const limit=enabled&&recipients.length?Math.min(10,Math.floor(quota/recipients.length)):0;
+    const duplicate=new Set(),ids=new Set(),reconciled=[];
     for(const {row:[id]} of jobs){if(ids.has(id))duplicate.add(id);ids.add(id);}
-    for(const {row:[id,count,status,attempt,time],index} of jobs){
+    for(const {row:[id,count,status,attempt,time,claim],index} of jobs){
       if(status==='已寄'||status==='待查')continue;
-      if(duplicate.has(id)||!/^MD\d{8}-\d+$/.test(id)||(status==='寄送中'&&now-time>900000)){
+      // Send succeeded but the write-back lost the lock race: the marker is lock-free, so reconcile here.
+      if(!duplicate.has(id)&&status==='寄送中'&&claim&&settings[SENT_MARK_53919_+claim]===id){
+        edits.push(writeRows_(tab,index,2,[['已寄',attempt,now,'','已交寄，未驗證收件（補寫）']]));
+        reconciled.push(SENT_MARK_53919_+claim);
+        continue;
+      }
+      if(status==='失敗'&&attempt>=3){
+        edits.push(writeRows_(tab,index,2,[['待查',attempt,now,'','寄送前檢查已失敗 3 次，請人工核對']]));
+      }else if(duplicate.has(id)||!/^MD\d{8}-\d+$/.test(id)||(status==='寄送中'&&now-time>900000)){
         edits.push(writeRows_(tab,index,2,[['待查',attempt,now,'','請核對寄件備份與單號']]));
       }else if((status==='待寄'||(status==='失敗'&&attempt<3&&now-time>=60000))&&selected.length<limit){
         const token=Utilities.getUuid();
@@ -1798,24 +1847,29 @@ function runMailWorker53919_(){
       }
     }
     if(edits.length)Sheets.Spreadsheets.batchUpdate({requests:edits},book.getId());
+    for(const key of reconciled)props.deleteProperty(key);
     return selected;
   });
   for(const item of claimed||[]){
     let status='待查',note='請核對實際寄件結果';
     try{
       if(!storeSettings53915_().notifyOrders||MailApp.getRemainingDailyQuota()<recipients.length){
-        status='失敗';note='寄送前暫停或配額不足';
+        status=item.attempt>=3?'待查':'失敗';note='寄送前暫停或配額不足';
       }else{
         MailApp.sendEmail({to:recipients.join(','),subject:'MaoDo 新訂單 '+item.id,body:'收到新訂單 '+item.id+'，共 '+item.count+' 件。請登入 MaoDo 管理中心查看訂單。'});
         status='已寄';note='已交寄，未驗證收件';
+        try{props.setProperty(SENT_MARK_53919_+item.token,item.id);}catch(error){console.warn('寄送標記失敗 '+item.id);}
       }
     }catch(error){console.warn('通知結果待查 '+item.id);}
-    mailLocked53919_(book=>{
+    const saved=mailLocked53919_(book=>{
       const jobs=mailJobs53919_(book).filter(x=>x.row[0]===item.id);
-      if(jobs.length!==1||jobs[0].row[2]!=='寄送中'||jobs[0].row[5]!==item.token)return;
+      if(jobs.length!==1||jobs[0].row[2]!=='寄送中'||jobs[0].row[5]!==item.token)return true;
       const tab=book.getSheetByName(MAIL_QUEUE_53919_);
       Sheets.Spreadsheets.batchUpdate({requests:[writeRows_(tab,jobs[0].index,2,[[status,item.attempt,Date.now(),'',note]])]},book.getId());
-    });
+      return true;
+    },20000);
+    if(saved)try{props.deleteProperty(SENT_MARK_53919_+item.token);}catch(error){}
+    else console.warn('通知結果稍後補寫 '+item.id);
   }
 }
 // End owner-only worker.
@@ -2008,7 +2062,11 @@ function inspectHolds53918_(fresh) {
     if(!details.length && lines.length && !head?.[4]) reasons.push('無現存明細，請核對原始單據');
     if(head && Number(head[4])>details.reduce((n,r)=>n+Number(r[5]),0) &&
        lines.reduce((n,r)=>n+(Number.isSafeInteger(r[2])&&!r[4]?r[2]:0),0)<Number(head[4])) unknown=true;
-    if(bad) {
+    const orphan=!head&&!lines.length&&normal.length>0&&/^MD\d{8}-\d+$/.test(no)&&
+      normal.every(r=>typeof r[1]==='string'&&r[1].trim()===r[1]&&r[1]&&Number.isSafeInteger(r[5])&&r[5]>0);
+    const signature=reasons.length?holdHash53918_([no,head?[status,head[4],head[5],head[10]]:null,details,lines]):'';
+    const cleared=orphan&&last?.[1]==='解除隔離'&&last[2]===signature;
+    if(bad&&!cleared) {
       for(const [,sku,,,bundle] of lines) {
         if(!sku || typeof sku!=='string'||!sku.trim()) unknown=true;
         else blocked.add(sku.trim());
@@ -2019,11 +2077,9 @@ function inspectHolds53918_(fresh) {
     }
     let released=false;
     if(reasons.length) {
-      const evidence=[no,head?[status,head[4],head[5],head[10]]:null,details,lines];
-      const signature=holdHash53918_(evidence);
       const eligible=missing&&!bad&&lines.length>0;
-      released=eligible&&last?.[1]==='釋放'&&last[2]===signature;
-      cases.push({no,reasons,lines,details,signature,released,eligible,last});
+      released=cleared||(eligible&&last?.[1]==='釋放'&&last[2]===signature);
+      cases.push({no,reasons,lines,details,signature,released,eligible:eligible||orphan,orphan,last});
     }
     if(!released) for(const line of lines) if(!invalid.includes(line)) active.push(line);
   }
@@ -2034,7 +2090,7 @@ function holdView53918_(item,marker) {
   const {no,lines,details,reasons,eligible,released,last,signature}=item;
   const revision=holdHash53918_([signature,last||null,marker?.row||null]);
   return {no,reasons,released,revision,marker:!!marker,
-    action:eligible?(released?'還原':'釋放'):'',
+    action:item.orphan?(released?'恢復隔離':'解除隔離'):eligible?(released?'還原':'釋放'):'',
     previous:last?[last[1],last[4],last[6]]:[],
     lines:lines.map(([,sku,qty,paid,bundle,name])=>({
       sku,qty,paid:paid===true,bundle,name:name||details.find(d=>d[1]===sku)?.[3]||''
@@ -2058,7 +2114,7 @@ function listHoldReviews53918() {
 function decideHold53918(request) {
   const email=requireAdminWrites_();
   const reason=String(request?.reason||'').trim();
-  if(!reason||reason.length>200||request.confirmed!==true||!['釋放','還原'].includes(request.action))
+  if(!reason||reason.length>200||request.confirmed!==true||!['釋放','還原','解除隔離','恢復隔離'].includes(request.action))
     throw Error('請確認核對結果並填寫原因');
   const lock=LockService.getScriptLock();
   lock.waitLock(20000);
@@ -2101,7 +2157,7 @@ function retireHoldReviews53918_(book,fresh,orderId) {
   const valid=new Set(inspectHolds53918_(fresh).cases.filter(c=>c.released).map(c=>c.no));
   const retired=[];
   for(const [no,last] of latest) {
-    if(last[1]!=='釋放'||(orderId?no!==orderId:valid.has(no))) continue;
+    if(!['釋放','解除隔離'].includes(last[1])||(orderId?no!==orderId:valid.has(no))) continue;
     retired.push([no,'失效',last[2],Utilities.getUuid(),
       Utilities.formatDate(new Date(),'Asia/Taipei','yyyy/MM/dd HH:mm:ss'),'系統','訂單資料已變動','']);
   }
