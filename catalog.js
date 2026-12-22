@@ -706,7 +706,7 @@ async function doSync() {
     lastReadAt = snapshot.readAt;
     loaded = stock?.ok === true && stock.version === 1 && Array.isArray(stock.available);
     if(changed)try { localStorage.setItem(cacheKey, JSON.stringify(snapshot)); } catch {}
-    migrateCart();
+    await migrateCart();
     if (changed) { filters(); render(); }
     $('syncStatus').textContent = loaded ? '商品與庫存更新：'+new Date(snapshot.readAt).toLocaleTimeString('zh-TW')+'｜'+snapshot.count+' 筆' : '庫存資料暫時無法確認，購物車保留';
   } catch (error) {
@@ -736,7 +736,26 @@ function readCartState(){
   return state;
 }
 let cart=[],cartRev=0,pendingOrder=null,sending=false;
+let expiryTimer;
+function expiredPending(p){
+  return !!p&&(p.expired||!Number.isFinite(p.createdAt)||Date.now()-p.createdAt>=86400000);
+}
+async function expirePending(){
+  const p=pendingOrder;
+  if(!expiredPending(p)||sending)return;
+  try{
+    if(!p.expired)await commitCart(cartRev,cart,{requestId:p.requestId,items:[],nickname:'',expired:true});
+    if(pendingOrder?.requestId!==p.requestId)return;
+    $('nickname').value='';
+    $('orderStatus').textContent='待送資料已逾期，請先聯繫官方 LINE 核對訂單。參考碼 '+p.requestId.slice(-6);
+    supportExit(p.requestId);
+    drawCart();
+  }catch{ $('orderStatus').textContent='請聯繫客服確認原訂單。' }
+}
 function useCart(state){
+  if(typeof clearTimeout==='function')clearTimeout(expiryTimer);
+  $('orderStatus').parentNode?.querySelector('[data-support-exit]')?.remove();
+  if(state.pending&&typeof setTimeout==='function')expiryTimer=setTimeout(expirePending,expiredPending(state.pending)?0:state.pending.createdAt+86400000-Date.now());
   cart=state.items;cartRev=state.rev;pendingOrder=state.pending;
 }
 function reloadCartState(){
@@ -782,12 +801,12 @@ async function commitCart(expected,items,pending){
 try{
   useCart(readCartState());
   const previous=JSON.parse(sessionStorage.getItem(legacyRequest)||'null');
-  if(previous&&!pendingOrder&&cartRev===0)pendingOrder=previous;
+  if(previous&&!pendingOrder&&cartRev===0)useCart({items:cart,rev:cartRev,pending:{...previous,createdAt:Date.now()}});
 }catch{ $('orderStatus').textContent='請允許儲存購物車後再送單。' }
 window.addEventListener('storage',event=>{
   if(event.key===cartKey||event.key===null)try{reloadCartState()}catch{notify('購物車同步失敗，請重新整理')}
 });
-window.addEventListener('pageshow',()=>{try{reloadCartState()}catch{}});
+window.addEventListener('pageshow',()=>{try{reloadCartState();expirePending()}catch{}});
 
 const legacyKeyOf=p=>JSON.stringify([p.brand,p.name,p.spec]);
 const keyOf=p=>'sku:'+p.id;
@@ -869,7 +888,7 @@ function watchStock(dialog, refresh) {
   dialog.addEventListener('close', () => document.removeEventListener('maodo-stock-change', refresh), {once: true});
 }
 
-function migrateCart(){if(pendingOrder)return;let changed=false;for(const x of cart){if(x.key.startsWith('sku:'))continue;const matches=products.filter(p=>legacyKeyOf(p)===x.key);if(matches.length===1){x.key=keyOf(matches[0]);changed=true}}if(changed){const merged=new Map();for(const x of cart){if(merged.has(x.key))merged.get(x.key).qty=Math.min(999,merged.get(x.key).qty+x.qty);else merged.set(x.key,x)}cart=[...merged.values()];saveCart(cart)}}
+async function migrateCart(){if(pendingOrder)return;const copy=cart.map(x=>({...x}));let changed=false;for(const x of copy){if(x.key.startsWith('sku:'))continue;const matches=products.filter(p=>legacyKeyOf(p)===x.key);if(matches.length===1){x.key=keyOf(matches[0]);changed=true}}if(changed){const merged=new Map();for(const x of copy){if(merged.has(x.key))merged.get(x.key).qty=Math.min(999,merged.get(x.key).qty+x.qty);else merged.set(x.key,x)}await saveCart([...merged.values()])}}
 
 async function saveCart(next){
   try{await commitCart(cartRev,next,null);drawCart();return true}
@@ -1009,7 +1028,7 @@ function drawCart() {
   const deliveryFee=renderShipping(Math.round(total*100)/100);
   $('nickname').disabled = !!pendingOrder || sending;
   $('submitOrder').disabled = sending || (!pendingOrder && (!valid || deliveryFee===null || !$('nickname').value.trim()));
-  $('submitOrder').textContent = sending ? '送出中…' : pendingOrder ? '重試確認原訂單' : '確認並送出訂單';
+  $('submitOrder').textContent = sending ? '送出中…' : expiredPending(pendingOrder)?'請先與客服核對':pendingOrder ? '重試確認原訂單' : '確認並送出訂單';
   return {deliveryFee,deliveryChoice,displayedPrices};
 }
 const orderEndpoint='https://script.google.com/macros/s/AKfycby-eYPosyTa9IZr065k_gqMqoOsKo2u--ybWndalFpLpmiJlyVIHOaDtzY7v5agyIRLGg/exec';
@@ -1020,6 +1039,33 @@ for(const [id,value] of [['deliveryPickup','pickup'],['deliveryHome','home']])$(
 $('cartOpen').onclick=()=>{if(cart.length)syncCheckoutSettings();drawCart();$('cartDialog').showModal();sync();};
 $('shippingRetry').onclick=()=>{syncCheckoutSettings(true);drawCart();};
 $('cartClose').onclick=()=>{if(!sending)$('cartDialog').close()};$('cartDialog').addEventListener('cancel',e=>{if(sending)e.preventDefault()});
+// Offered only after the server says this request cannot be confirmed automatically.
+function supportExit(requestId){
+  const host=$('orderStatus').parentNode;
+  host.querySelector('[data-support-exit]')?.remove();
+  const b=node('button','已聯繫客服，清除待送訂單並保留購物車');
+  b.type='button';b.dataset.supportExit='1';
+  b.onclick=async()=>{
+    if(sending||!confirm('清除後若原訂單其實已成立，可能造成重複訂單。請先與客服確認，是否繼續？'))return;
+    try{
+      if(readCartState().pending?.requestId!==requestId){reloadCartState();b.remove();return}
+      await commitCart(cartRev,cart,null);
+      $('nickname').value='';$('orderStatus').textContent='已清除待送訂單，請確認購物車後重新送出。';b.remove();drawCart();
+    }catch(err){$('orderStatus').textContent=err.message}
+  };
+  const reset=node('button','已核對，清除並重新開始');
+  reset.type='button';
+  reset.onclick=async()=>{
+    if(sending||!confirm('請先向客服核對原訂單。確定清除待送資料和整個購物車？'))return;
+    try{
+      if(readCartState().pending?.requestId!==requestId){reloadCartState();return}
+      await commitCart(cartRev,[],null);
+      $('nickname').value='';$('orderStatus').textContent='已清除購物車。';drawCart();
+    }catch(err){$('orderStatus').textContent=err.message}
+  };
+  const actions=node('div');actions.dataset.supportExit='1';delete b.dataset.supportExit;
+  actions.append(b,reset);host.append(actions);
+}
 async function postOrder(request){
   const response=await fetch(orderEndpoint,{method:'POST',body:JSON.stringify(request),headers:{'Content-Type':'text/plain;charset=UTF-8'},credentials:'omit',redirect:'follow',signal:AbortSignal.timeout(45000)});
   if(!response.ok)throw Error('連線異常，請重試原訂單');
@@ -1027,6 +1073,7 @@ async function postOrder(request){
 }
 $('submitOrder').onclick=async()=>{
   if(sending)return;
+  if(expiredPending(pendingOrder))return expirePending();
   sending=true;
   const expected=cartRev,shown=drawCart(),retry=pendingOrder;
   const types=cart.map(item=>stockByKey.get(item.key)?.status);
@@ -1049,16 +1096,17 @@ $('submitOrder').onclick=async()=>{
       if(!quote||!deliveryChoice||deliveryChoice==='pickup'&&!quote.pickupAllowed)throw Error('請確認配送方式');
       const shippingFee=deliveryChoice==='pickup'?quote.pickupFee:quote.homeFee;
       if(shown.deliveryChoice!==deliveryChoice||shown.deliveryFee!==shippingFee)throw Error('配送方式或運費已更新，請重新確認。');
-      await commitCart(expected,cart,{requestId:crypto.randomUUID(),nickname,items,delivery:deliveryChoice,shippingFee});
+      await commitCart(expected,cart,{requestId:crypto.randomUUID(),createdAt:Date.now(),nickname,items,delivery:deliveryChoice,shippingFee});
     }else if(!readCartState().pending){
       await commitCart(expected,cart,retry);
     }
     const order=retry||pendingOrder,rev=cartRev;
     if(!order||readCartState().pending?.requestId!==order.requestId)throw Error('訂單已由其他分頁更新');
     let result=retry?await postOrder({...order,checkOnly:true}):await postOrder(order);
-    if(retry&&result.notFound===true&&readCartState().pending?.requestId===order.requestId)result=await postOrder(order);
+    if(retry&&!expiredPending(order)&&result.notFound===true&&readCartState().pending?.requestId===order.requestId)result=await postOrder(order);
     if(result.ok!==true){
       if(result.rejected===true&&readCartState().pending?.requestId===order.requestId)await commitCart(rev,cart,null);
+      if(result.needsSupport===true){const e=Error(result.message||'此訂單需人工核對，請聯繫官方 LINE');e.needsSupport=true;throw e}
       throw Error(result.message||'送單尚未確認');
     }
     if(!/^MD\d{8}-\d+$/.test(result.orderNo)||!Number.isFinite(result.total)||!Number.isInteger(result.count))throw Error('回應尚未確認');
@@ -1070,8 +1118,11 @@ $('submitOrder').onclick=async()=>{
     else reloadCartState();
     $('nickname').value='';$('orderStatus').textContent='';$('cartDialog').close();$('receipt').showModal();
   }catch(e){
-    $('orderStatus').textContent=pendingOrder?'尚未確認是否成功，請重試確認原訂單，不要重新下單。':e.message||'請稍後重試';
-  }finally{sending=false;drawCart()}
+    if(e.needsSupport&&pendingOrder&&readCartState().pending?.requestId===pendingOrder.requestId&&(!retry||retry.requestId===pendingOrder.requestId)){
+      $('orderStatus').textContent=e.message+'（參考碼 '+pendingOrder.requestId.slice(-6)+'）';
+      supportExit(pendingOrder.requestId);
+    }else $('orderStatus').textContent=pendingOrder?'尚未確認是否成功，請重試確認原訂單，不要重新下單。':e.message||'請稍後重試';
+  }finally{sending=false;drawCart();if(expiredPending(pendingOrder))expirePending()}
 };
 $('copyNo').onclick=async()=>{try{await navigator.clipboard.writeText($('receiptNo').textContent);$('receiptStatus').textContent='已複製單號'}catch{$('receiptStatus').textContent='請手動複製單號或截圖'}};$('receiptClose').onclick=()=>$('receipt').close();
 restoreSnapshot();if(campaignId()!==null)render();if(cart.length)syncCheckoutSettings();drawCart();sync();syncBrands();startMediaIndex();setInterval(()=>{if(!document.hidden)refreshMediaIndex()},mediaRefreshMs);setInterval(()=>{if(!document.hidden){sync();if(cart.length&&$('cartDialog').open)syncCheckoutSettings();}},6000);setInterval(()=>{if(!document.hidden)syncBrands()},15000);document.addEventListener('visibilitychange',()=>{if(!document.hidden){sync();syncBrands();refreshMediaIndex();if(cart.length&&$('cartDialog').open)syncCheckoutSettings(true);}});
