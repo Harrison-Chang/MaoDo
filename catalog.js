@@ -971,10 +971,11 @@ function renderShipping(subtotal){
       const text=remaining===0?'已達 '+method+'免運資格':'再消費 '+ntd(remaining)+' 即可享'+method+'免運';
       if($(id).textContent!==text)$(id).textContent=text;
     };
-    updateProgress('pickupShippingProgress','交貨便',quote.pickupRemaining);
+    if(quote.pickupAllowed)updateProgress('pickupShippingProgress','交貨便',quote.pickupRemaining);
+    else $('pickupShippingProgress').textContent=quote.overweight?'超過 9 公斤，交貨便須拆單':'重量待確認，暫限宅配';
     updateProgress('homeShippingProgress','宅配',quote.homeRemaining);
   }
-  $('pickupFee').textContent=quote?ntd(quote.pickupFee):'';
+  $('pickupFee').textContent=quote?.pickupAllowed?ntd(quote.pickupFee):'';
   $('homeFee').textContent=quote?ntd(quote.homeFee):'';
   $('pickupLimit').textContent=quote?.overweight?'已達交貨便重量上限，如需使用交貨便，請拆單。':quote?.unknown?'部分商品重量待確認，目前請選宅配。':'';
   const fee=quote&&deliveryChoice?(deliveryChoice==='pickup'?quote.pickupFee:quote.homeFee):null;
@@ -1102,10 +1103,12 @@ $('submitOrder').onclick=async()=>{
     }
     const order=retry||pendingOrder,rev=cartRev;
     if(!order||readCartState().pending?.requestId!==order.requestId)throw Error('訂單已由其他分頁更新');
-    let result=retry?await postOrder({...order,checkOnly:true}):await postOrder(order);
-    if(retry&&!expiredPending(order)&&result.notFound===true&&readCartState().pending?.requestId===order.requestId)result=await postOrder(order);
+    let result=retry?await postOrder({checkOnly:true,lookup:order}):await postOrder(order);
+    // A legacy endpoint rejects the envelope. Never discard the pending order on a lookup.
+    if(retry&&result.lookupId!==order.requestId&&!result.needsSupport)throw Error('尚未確認原訂單');
+    if(retry&&!expiredPending(order)&&result.lookupId===order.requestId&&result.notFound===true&&!result.needsSupport&&readCartState().pending?.requestId===order.requestId)result=await postOrder(order);
     if(result.ok!==true){
-      if(result.rejected===true&&readCartState().pending?.requestId===order.requestId)await commitCart(rev,cart,null);
+      if(!result.lookupId&&result.rejected===true&&readCartState().pending?.requestId===order.requestId)await commitCart(rev,cart,null);
       if(result.needsSupport===true){const e=Error(result.message||'此訂單需人工核對，請聯繫官方 LINE');e.needsSupport=true;throw e}
       throw Error(result.message||'送單尚未確認');
     }
