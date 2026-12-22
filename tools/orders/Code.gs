@@ -31,7 +31,15 @@ function doGet(e) {
   }
   return ContentService.createTextOutput(JSON.stringify(result)).setMimeType(ContentService.MimeType.JSON);
 }
-function doPost(e){let result;try{result=createOrder_(JSON.parse(e.postData.contents));}catch(err){result={ok:false,rejected:!!err.publicMessage&&!err.needsSupport,...(err.needsSupport?{needsSupport:true}:{}),message:err.publicMessage||'暫時無法送單，請保留購物車並重試。'};}return ContentService.createTextOutput(JSON.stringify(result)).setMimeType(ContentService.MimeType.JSON)}
+function doPost(e){let result;try{
+  const body=JSON.parse(e.postData.contents);
+  // Keep lookup fields nested so an older endpoint cannot mistake a query for a sale.
+  if(body && Object.prototype.hasOwnProperty.call(body,'lookup')){
+    const query=body.lookup;
+    result=createOrder_({...query,checkOnly:true});
+    result.lookupId=query.requestId;
+  }else result=createOrder_(body);
+}catch(err){result={ok:false,rejected:!!err.publicMessage&&!err.needsSupport,...(err.needsSupport?{needsSupport:true}:{}),message:err.publicMessage||'暫時無法送單，請保留購物車並重試。'};}return ContentService.createTextOutput(JSON.stringify(result)).setMimeType(ContentService.MimeType.JSON)}
 function reject_(message){const e=new Error(message);e.publicMessage=message;throw e}
 // A retry that can never succeed on its own: tell the customer to contact support instead of looping.
 function needsSupport_(message,detail){const e=new Error(message+(detail?'｜'+detail:''));e.publicMessage=message;e.needsSupport=true;throw e}
@@ -1200,7 +1208,7 @@ function cachedStock53919_(){
   const lease=id=>key+':'+id+':lease';
   const busy=()=>{const id=cache.get(owner);return !!id&&!!cache.get(lease(id));};
   let claimed=false;
-  for(let n=0;n<9;n++){
+  for(let n=0;n<20;n++){
     const hit=cache.get(key);
     if(hit)return JSON.parse(hit);
     if(!busy()&&lock.tryLock(100)){
