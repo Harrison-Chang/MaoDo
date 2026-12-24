@@ -1,5 +1,5 @@
 const SHEET_ID='1-34EIKoELit4r-mmcnApsv84Orv2d3GqCJZf2emBFRI';
-const REPO='Harrison-Chang/MaoDo';
+const REPO='maodocity/MaoDo';
 function doGet(){return HtmlService.createHtmlOutputFromFile('Upload').setTitle('MaoDo 圖片管理');}
 function book_(){return SpreadsheetApp.openById(SHEET_ID)}
 function brandRows_(book){const s=book.getSheetByName('目錄');return s.getRange(1,1,Math.max(1,s.getLastRow()),1).getDisplayValues().flat().map(x=>x.trim())}
