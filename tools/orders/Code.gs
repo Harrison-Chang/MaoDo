@@ -516,7 +516,7 @@ keepStockIdentity53915_(p.id,rows[n-1][1],rows[n-1][3],rows[n-1][5],p.name,p.spe
 
 function productBrands(){requireAdmin_();return productTabs_(productBook_()).map(s=>({tab:s.getName(),brand:s.getRange(2,2).getDisplayValue()||s.getName().trim()}))}
 
-function uploadProductImage(data){requireAdminWrites_();const token=PropertiesService.getScriptProperties().getProperty('MAODO_GITHUB_TOKEN');if(!token)throw Error('尚未設定圖片授權');if(typeof data!=='string'||data.length>5500000)throw Error('圖片過大');const bytes=Utilities.base64Decode(data);if(bytes.length<12||bytes.length>4000000||(bytes[0]&255)!==255||(bytes[1]&255)!==216||(bytes[2]&255)!==255)throw Error('僅接受 JPEG');const path='images/products/'+Utilities.getUuid()+'.jpg';const res=UrlFetchApp.fetch('https://api.github.com/repos/Harrison-Chang/MaoDo/contents/'+path,{method:'put',contentType:'application/json',headers:{Authorization:'Bearer '+token,Accept:'application/vnd.github+json'},payload:JSON.stringify({message:'Add MaoDo product image',content:data,branch:'main'}),muteHttpExceptions:true});if(res.getResponseCode()!==201)throw Error('圖片上傳失敗 HTTP '+res.getResponseCode());return 'https://raw.githubusercontent.com/Harrison-Chang/MaoDo/main/'+path}
+function uploadProductImage(data){requireAdminWrites_();const token=PropertiesService.getScriptProperties().getProperty('MAODO_GITHUB_TOKEN');if(!token)throw Error('尚未設定圖片授權');if(typeof data!=='string'||data.length>5500000)throw Error('圖片過大');const bytes=Utilities.base64Decode(data);if(bytes.length<12||bytes.length>4000000||(bytes[0]&255)!==255||(bytes[1]&255)!==216||(bytes[2]&255)!==255)throw Error('僅接受 JPEG');const path='images/products/'+Utilities.getUuid()+'.jpg';const res=UrlFetchApp.fetch('https://api.github.com/repos/maodocity/MaoDo/contents/'+path,{method:'put',contentType:'application/json',headers:{Authorization:'Bearer '+token,Accept:'application/vnd.github+json'},payload:JSON.stringify({message:'Add MaoDo product image',content:data,branch:'main'}),muteHttpExceptions:true});if(res.getResponseCode()!==201)throw Error('圖片上傳失敗 HTTP '+res.getResponseCode());return 'https://raw.githubusercontent.com/maodocity/MaoDo/main/'+path}
 
 function cleanName_(v){v=String(v||'').trim();if(!v||v.length>70||/[\[\]:*?\/\\]/.test(v)||/^\s*[=+@-]/.test(v))throw Error('名稱格式不符');return v}
 function catalogMeta(){requireAdmin_();return catalogMetaFast_(productBook_())}
@@ -792,7 +792,7 @@ function orderBookForAdmin_() {
   return SpreadsheetApp.openById(PropertiesService.getScriptProperties().getProperty('ORDER_SHEET_ID'));
 }
 
-function publicStorefrontUrl() { requireAdmin_(); return 'https://harrison-chang.github.io/MaoDo/'; }
+function publicStorefrontUrl() { requireAdmin_(); return 'https://maodocity.github.io/MaoDo/'; }
 function archiveNow() { requireAdminWrites_(); orderCleanupTimer(); return true; }
 
 function adminStockConfig_() { return publicStockConfig_(PropertiesService.getScriptProperties()); }
@@ -1530,7 +1530,7 @@ function uploadProductDetailImage(request){
   const sheet=productTab_(productBook_(),tab);
   if(!sheet||sheet.getRange(2,1,Math.max(1,sheet.getLastRow()-1),1).getDisplayValues().filter(row=>row[0]===sku).length!==1)throw Error('商品已變更，請重新整理');
   const path='images/product-details/'+sku+'/'+assetId+'.jpg';
-  const github='https://api.github.com/repos/Harrison-Chang/MaoDo/contents/'+path;
+  const github='https://api.github.com/repos/maodocity/MaoDo/contents/'+path;
   const headers={Authorization:'Bearer '+token,Accept:'application/vnd.github+json'};
   const response=UrlFetchApp.fetch(github,{method:'put',contentType:'application/json',headers,
     payload:JSON.stringify({message:'Upload MaoDo product detail image',content:data,branch:'main'}),muteHttpExceptions:true});
@@ -1541,7 +1541,7 @@ function uploadProductDetailImage(request){
       throw Error('圖片檔案未儲存，可重試（HTTP '+status+'）');
     }
   }else if(status!==201)throw Error('圖片上傳失敗（HTTP '+status+'）');
-  return 'https://raw.githubusercontent.com/Harrison-Chang/MaoDo/main/'+path;
+  return 'https://raw.githubusercontent.com/maodocity/MaoDo/main/'+path;
 }
 
 function stockOrderLines53914_(lines) {
