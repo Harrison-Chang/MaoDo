@@ -1,0 +1,333 @@
+--- a/tools/orders/Code.gs
++++ b/tools/orders/Code.gs
+@@ -787,6 +787,8 @@
+ const OFFICIAL_LINK_HEADER_=['商品 SKU','庫存 SKU','基礎單位'];
+ const OFFICIAL_STOP_HEADER_=['商品 SKU','停售'];
+ const OFFICIAL_EVENT_HEADER_=['識別碼','時間','庫存 SKU','類型','原數量','新數量','原因','管理員'];
++const STOCK_OP_TAB_53918_='官網庫存操作摘要';
++const STOCK_OP_HEADER_53918_=['識別碼','請求摘要'];
+ 
+ function orderBookForAdmin_() {
+   return SpreadsheetApp.openById(PropertiesService.getScriptProperties().getProperty('ORDER_SHEET_ID'));
+@@ -989,6 +991,59 @@
+   return {appendCells:{sheetId:sheet.getSheetId(),rows:rows.map(row=>({values:row.map(value=>typeof value==='boolean' ? {userEnteredValue:{boolValue:value}} : valueCell_(value))})),fields:'userEnteredValue'}};
+ }
+ 
++// Keep the existing eight-column event ledger intact; its matching digest is
++// committed atomically with stock changes and the event in the same workbook.
++function stockOpHistory53918_(book) {
++  const events=new Map(),digests=new Map();
++  const tally=(map,key,value)=>map.set(key,map.has(key)?null:value);
++  for(const {row} of readOptionalStockTab_(book,OFFICIAL_STOCK_EVENTS_,OFFICIAL_EVENT_HEADER_))
++    tally(events,String(row[0]).toLowerCase(),true);
++  const tab=book.getSheetByName(STOCK_OP_TAB_53918_);
++  if(tab&&tab.getLastRow()>0)for(const {row} of readOptionalStockTab_(book,STOCK_OP_TAB_53918_,STOCK_OP_HEADER_53918_))
++    tally(digests,String(row[0]).toLowerCase(),row[1]);
++  return {events,digests};
++}
++function stockOpReplay53918_(history,op,digest) {
++  op=op.toLowerCase();
++  const event=history.events.get(op),record=history.digests.get(op);
++  if(!history.events.has(op)&&!history.digests.has(op))return false;
++  if(event!==true||typeof record!=='string'||!/^v1:[A-Za-z0-9_-]{43}=?$/.test(record))throw Error('庫存操作紀錄無法核對，請重新整理並由管理員查核，勿重複操作');
++  if(record!==digest)throw Error('庫存操作識別碼已使用，請勿修改原請求');
++  return true;
++}
++// An interrupted first use may leave only an empty named sheet. Its header
++// and digest rows are committed with inventory and event rows, never separately.
++// A nonempty malformed sheet is not repaired or overwritten automatically.
++function stockOpDigestRequests53918_(book,rows) {
++  let tab=book.getSheetByName(STOCK_OP_TAB_53918_);
++  if(!tab){tab=book.insertSheet(STOCK_OP_TAB_53918_);SpreadsheetApp.flush();}
++  const requests=[];
++  if(tab.getLastRow()===0)requests.push(writeRows_(tab,0,0,[STOCK_OP_HEADER_53918_]));
++  else if(tab.getRange(1,1,1,STOCK_OP_HEADER_53918_.length).getValues()[0].join('|')!==STOCK_OP_HEADER_53918_.join('|'))throw Error('庫存欄位不符：'+STOCK_OP_TAB_53918_);
++  requests.push(stockAppend_(tab,rows));
++  return requests;
++}
++function stockOpDigest53918_(kind,fields) {
++  return 'v1:'+Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,JSON.stringify([kind,...fields])));
++}
++function stockOpRevision53918_(value) {
++  if(value===null||value===undefined)return null;
++  if(typeof value!=='string')throw Error('庫存版本欄位不符');
++  return value;
++}
++function stockOpExpiry53918_(value) {
++  const expiry=stockExpiry536_(value);
++  if(expiry===undefined)throw Error('請填寫正確、未過期的效期');
++  return expiry;
++}
++function stockOpEdits53918_(changes) {
++  if(!Array.isArray(changes)||!changes.length)throw Error('效期欄位不符');
++  const seen=new Set();
++  return changes.map(change=>{
++    if(!change||!Number.isSafeInteger(change.index)||change.index<0||typeof change.expiry!=='string'||seen.has(change.index))throw Error('批次或日期無效');
++    seen.add(change.index);return [change.index,stockOpExpiry53918_(change.expiry)];
++  }).sort((a,b)=>a[0]-b[0]);
++}
+ function stockApply532(item) { return stockBatch532([item]); }
+ function initializeSku533({sku,qty,reason,expiry,op}) { return stockApply532({id:sku,sku,type:'新增',qty,reason,expiry,op:op||Utilities.getUuid()}); }
+ 
+@@ -998,14 +1053,18 @@
+   const lock=LockService.getScriptLock();lock.waitLock(20000);
+   try {
+     const {state}=productionStockForAdmin_(), book=state.source;
+-    const history=new Set(readOptionalStockTab_(book,OFFICIAL_STOCK_EVENTS_,OFFICIAL_EVENT_HEADER_).map(x=>x.row[0]));
+-    const requests=[],lotChanges=[],entries=[],events=[],identities=new Set(),ops=new Set();
++    const history=stockOpHistory53918_(book);
++    const requests=[],lotChanges=[],entries=[],events=[],digests=[],identities=new Set(),ops=new Set();let replayed=false;
+     for (const item of items) {
+       const sku=String(item.sku||item.id||'').replace(/^SKU-/,'');
+-      const op=String(item.op||''), reason=String(item.reason||'').trim();
+-      if (!/^[a-f0-9-]{36}$/i.test(op)||ops.has(op)||!reason||reason.length>300||!Number.isSafeInteger(item.qty)||item.qty<0) throw Error('庫存欄位不符');
+-      ops.add(op);
+-      if (history.has(op)) continue;
++      // Preserve the submitted ID in the old event ledger for rollback compatibility.
++      const op=String(item.op||''),opKey=op.toLowerCase(), reason=String(item.reason||'').trim();
++      if (!/^[a-f0-9-]{36}$/i.test(op)||ops.has(opKey)||!reason||reason.length>300||!Number.isSafeInteger(item.qty)||item.qty<0) throw Error('庫存欄位不符');
++      ops.add(opKey);
++      const expiry=stockOpExpiry53918_(item.expiry),edits=item.expiryEdits;
++      if(!['新增','入庫','出庫','盤點'].includes(item.type))throw Error('庫存異動類型不符');
++      const digest=stockOpDigest53918_('batch',[sku,Boolean(item.sku),item.type,item.qty,reason,stockOpRevision53918_(item.revision),expiry,edits?[stockOpRevision53918_(edits.revision),stockOpEdits53918_(edits.changes)]:null]);
++      if(stockOpReplay53918_(history,op,digest)){replayed=true;continue;}
+       const product=state.products.get(sku), link=state.links.get(sku);
+       if (state.mixed.has(sku)) throw Error('混搭箱庫存由單品換算，請調整同組單品');
+       if (!product && !link) throw Error('找不到商品 SKU：'+sku);
+@@ -1020,7 +1079,7 @@
+       const next=item.type==='入庫'?previous+item.qty:item.type==='出庫'?previous-item.qty:item.qty;
+       if (!Number.isSafeInteger(next)||next<(pool?.held||0)||next>100000000) throw Error('庫存不可低於訂單保留量：'+id);
+       if(reason==='修正'&&next>(previous??0))throw Error('修正不可增加庫存，請改用進貨：'+id);
+-      const today=stockToday536_(),expiry=stockExpiry536_(item.expiry),edits=item.expiryEdits;
++      const today=stockToday536_();
+       const lotOffset=lotChanges.length;
+       if(edits&&(reason!=='修正'||previous===null||!pool||pool.revision!==edits.revision))throw Error('請重新讀取現有批次效期：'+id);
+       if(expiry===undefined||(expiry&&expiry<today))throw Error('新增庫存請填寫正確、未過期的效期');
+@@ -1045,11 +1104,13 @@
+       }
+       const action=edits&&next===previous?'效期編輯':item.type;
+       events.push([op,new Date().toISOString(),id,action,previous??'',availableAfter,edits?reason+'（批次效期）':reason,email]);
++      digests.push([op,digest]);
+     }
+     requests.push(...writeLotQuantities536_(book,lotChanges));
+     if (entries.length) requests.push(stockAppend_(managedLotsTab536_(book),entries));
+-    if (events.length) requests.push(stockAppend_(stockTabForWrite_(book,OFFICIAL_STOCK_EVENTS_,OFFICIAL_EVENT_HEADER_),events));
+-    if (requests.length) {Sheets.Spreadsheets.batchUpdate({requests},book.getId());invalidateStock536_();}
++    if (events.length) requests.push(stockAppend_(stockTabForWrite_(book,OFFICIAL_STOCK_EVENTS_,OFFICIAL_EVENT_HEADER_),events),...stockOpDigestRequests53918_(book,digests));
++    if(requests.length)Sheets.Spreadsheets.batchUpdate({requests},book.getId());
++    if(requests.length||replayed)invalidateStock536_();
+     return true;
+   } finally {lock.releaseLock();}
+ }
+@@ -1301,11 +1362,12 @@
+   const lock=LockService.getScriptLock();lock.waitLock(20000);
+   try{
+     const {state}=productionStockForAdmin_(),pool=state.links.get(request.sku)?.pool,book=state.source;
+-    if(readOptionalStockTab_(book,OFFICIAL_STOCK_EVENTS_,OFFICIAL_EVENT_HEADER_).some(x=>x.row[0]===request.op))return true;
++    const op=String(request.op),digest=stockOpDigest53918_('expiry',[request.sku,stockOpRevision53918_(request.revision),stockOpEdits53918_(request.changes)]);
++    if(stockOpReplay53918_(stockOpHistory53918_(book),op,digest)){invalidateStock536_();return true;}
+     if(!pool||pool.revision!==request.revision)throw Error('庫存批次已變更，請重新載入');
+     const {requests,next}=prepareStockExpiryEdits536_(book,pool,request.changes,stockToday536_());
+     const events=stockTabForWrite_(book,OFFICIAL_STOCK_EVENTS_,OFFICIAL_EVENT_HEADER_);
+-    requests.push(stockAppend_(events,[[request.op,new Date().toISOString(),pool.id,'效期編輯',pool.qty??'',next,'編輯 '+request.changes.length+' 筆批次效期',email]]));
++    requests.push(stockAppend_(events,[[op,new Date().toISOString(),pool.id,'效期編輯',pool.qty??'',next,'編輯 '+request.changes.length+' 筆批次效期',email]]),...stockOpDigestRequests53918_(book,[[op,digest]]));
+     Sheets.Spreadsheets.batchUpdate({requests},book.getId());invalidateStock536_();
+     return true;
+   }finally{lock.releaseLock();}
+@@ -1345,21 +1407,21 @@
+   if (!request || !Number.isSafeInteger(request.qty) || request.qty<1 || request.qty>100000000 ||
+       !/^[a-f0-9-]{36}$/i.test(request.op) || typeof request.sku!=='string' ||
+       typeof request.reason!=='string' || !request.reason.trim() || request.reason.length>300) throw Error('進貨欄位不符');
+-  const expiry=stockExpiry536_(request.expiry);
+-  if (expiry===undefined || (expiry && expiry<stockToday536_())) throw Error('請輸入正確、未過期的效期，或留空');
++  const expiry=stockOpExpiry53918_(request.expiry),op=String(request.op),reason=request.reason.trim();
++  const digest=stockOpDigest53918_('receive',[request.sku,request.qty,reason,expiry]);
+   const lock=LockService.getScriptLock(); lock.waitLock(20000);
+   try {
+     const {state}=productionStockForAdmin_(), src=state.source;
++    if(stockOpReplay53918_(stockOpHistory53918_(src),op,digest)){invalidateStock536_();return true;}
++    if(expiry&&expiry<stockToday536_())throw Error('請輸入正確、未過期的效期，或留空');
+     const product=state.products.get(request.sku);
+     if (!product || state.manual.has(request.sku) || state.mixed.has(request.sku)) throw Error('請使用共用庫存的基礎 SKU，且數量以基礎單位填寫');
+-    const ops=readOptionalStockTab_(src,OFFICIAL_STOCK_EVENTS_,OFFICIAL_EVENT_HEADER_);
+-    if (ops.some(x=>x.row[0]===request.op)) return true;
+     const stockTab=managedLotsTab536_(src);
+     const eventTab=stockTabForWrite_(src,OFFICIAL_STOCK_EVENTS_,OFFICIAL_EVENT_HEADER_);
+     const qty=state.pools.get(request.sku)?.qty || 0;
+     if (qty + request.qty > 100000000) throw Error('庫存超過可用範圍');
+     Sheets.Spreadsheets.batchUpdate({requests:[stockAppend_(stockTab,[[product.sku,product.brand,product.name,product.spec,request.qty,expiry||'']]),
+-      stockAppend_(eventTab,[[request.op,new Date().toISOString(),request.sku,'進貨批次',qty,qty+request.qty,request.reason,email]])]},src.getId());
++      stockAppend_(eventTab,[[op,new Date().toISOString(),request.sku,'進貨批次',qty,qty+request.qty,reason,email]]),...stockOpDigestRequests53918_(src,[[op,digest]])]},src.getId());
+     invalidateStock536_();
+     return true;
+   } finally {lock.releaseLock();}
+--- a/tools/orders/tests/check-v536.cjs
++++ b/tools/orders/tests/check-v536.cjs
+@@ -1,4 +1,5 @@
+ const fs=require('node:fs');
++const crypto=require('node:crypto');
+ const vm=require('node:vm');
+ const assert=require('node:assert/strict');
+ 
+@@ -55,7 +56,7 @@
+   PropertiesService:{getScriptProperties:()=>({getProperties:()=>Object.fromEntries(props),getProperty:key=>props.get(key),setProperty:(key,value)=>props.set(key,value)})},
+   Session:{getActiveUser:()=>({getEmail:()=>signed})},LockService:{getScriptLock:()=>lock},
+   SpreadsheetApp:{openById:book,flush(){},DataValidationCriteria:{VALUE_IN_LIST:1}},
+-  Utilities:{base64EncodeWebSafe:x=>x,computeDigest:(_,x)=>x,DigestAlgorithm:{SHA_256:''},
++  Utilities:{base64EncodeWebSafe:x=>Buffer.from(x).toString('base64url'),computeDigest:(_,x)=>crypto.createHash('sha256').update(x).digest(),DigestAlgorithm:{SHA_256:''},
+     formatDate:(_,__,p)=>p==='yyyyMMdd'?'20261211':p==='yyyy-MM-dd'?today:'2026/12/11 16:35:00',
+     getUuid:()=>`00000000-0000-4000-8000-000000000028`},
+   Sheets:{Spreadsheets:{Values:{get:(db,r,opts)=>valuesFor(db,r,opts?.valueRenderOption),batchGet:(db,{ranges,valueRenderOption})=>({valueRanges:ranges.map(r=>valuesFor(db,r,valueRenderOption))})},
+@@ -128,7 +129,7 @@
+ assert.equal(run(`receiveStockLot536(${newLot})`),true);
+ assert.equal(stockWrites,2);
+ assert.equal(getCap(skuA),15);
+-assert.throws(()=>run(`receiveStockLot536({...${newLot},expiry:'2020-01-01'})`),/未過期/);
++assert.throws(()=>run(`receiveStockLot536({...${newLot},expiry:'2020-01-01'})`),/識別碼已使用/);
+ assert.equal(run(`listExpiryLots536().filter(x=>!x.expiry&&x.quantity>0).length`),2);
+ assert.equal(quantities[1][3],7);
+ run('sweepExpiredStock536_()');
+--- /dev/null
++++ b/tools/orders/tests/check-stock-op-idempotency.cjs
+@@ -0,0 +1,141 @@
++
++const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict'),crypto=require('node:crypto');
++const orig=fs.readFileSync('tools/orders/tests/check-v536.cjs','utf8');
++const setup=orig.slice(0,orig.indexOf('const iso='));
++const customRequire=require;
++const baseline=process.env.MAODO_BASELINE_CODE?fs.readFileSync(process.env.MAODO_BASELINE_CODE,'utf8'):null;
++if(baseline)assert.equal(crypto.createHash('sha1').update('blob '+Buffer.byteLength(baseline)+'\0'+baseline).digest('hex'),'7c2aa766edbe2e46884bc2a0ae80df55dd2cb19c');
++const groups=[
++['normalized batch, exact and changed payload, cross API', `
++const before=getCap(skuA), op='ABCDEF00-0000-4000-8000-000000000123';
++const revision=run("stockCatalog5344().stocks.find(p=>p.id==='"+skuA+"').revision");
++const item={id:skuA,type:'入庫',qty:1,reason:'進貨',expiry:'',revision,op};
++const adjust=items=>run('stockBatch532('+JSON.stringify(items)+')');
++assert.equal(adjust([item]),true);assert.equal(getCap(skuA),before+1);
++assert.equal(adjust([{...item,id:'SKU-'+skuA,reason:' 進貨 ',expiry:null,op:op.toLowerCase()}]),true);
++assert.equal(stockWrites,1);
++for(const change of [{qty:5},{reason:'修正'},{expiry:'2026-12-13'},{revision:'new revision'},{id:skuB},{type:'盤點'},{sku:skuA}])assert.throws(()=>adjust([{...item,...change}]),/識別碼已使用/);
++assert.throws(()=>run('receiveStockLot536('+JSON.stringify({op,sku:skuA,qty:1,reason:'進貨',expiry:''})+')'),/識別碼已使用/);
++assert.throws(()=>run('saveStockExpiryEditor536('+JSON.stringify({op,sku:skuA,revision,changes:[{index:0,expiry:'2026-12-13'}]})+')'),/識別碼已使用/);
++assert.equal(stockWrites,1);assert.equal(getCap(skuA),before+1);
++const event=tabs.stock.find(t=>t.name==='官網庫存異動'), digest=tabs.stock.find(t=>t.name==='官網庫存操作摘要');
++assert.equal(event.rows[0].length,8);assert.equal(event.rows[1].length,8);assert.equal(event.rows[1][0],op);assert.equal(digest.rows[1][0],op);assert.equal(digest.rows.length,2);assert.match(digest.rows[1][1],/^v1:[\\w=-]+$/);
++`],
++['receive normalized and changed payload, date rollover, SKU class', `
++const op='00000000-0000-4000-8000-000000000124',before=getCap(skuA);
++const receive=item=>run('receiveStockLot536('+JSON.stringify(item)+')');
++const item={op,sku:skuA,qty:1,reason:'隔離批次',expiry:'2026-12-13'};
++assert.equal(receive(item),true);
++assert.equal(receive({...item,reason:'  隔離批次  ',expiry:'115/12/13'}),true);
++for(const change of [{qty:5},{reason:'不同原因'},{sku:skuB},{expiry:'2026-12-14'},{expiry:'2020-01-01'}])assert.throws(()=>receive({...item,...change}),/識別碼已使用/);
++sandbox.Utilities.formatDate=(_,__,p)=>p==='yyyy-MM-dd'?'2026-12-14':today;
++assert.equal(receive(item),true);assert.equal(stockWrites,1);
++assert.throws(()=>receive({...item,op:'00000000-0000-4000-8000-000000000222'}),/未過期/);
++assert.throws(()=>receive({...item,expiry:'',sku:skuB,op:'00000000-0000-4000-8000-000000000223'}),/基礎 SKU/);
++`],
++['atomic precommit and postcommit failure retry, rollback/no duplicate', `
++const op='00000000-0000-4000-8000-000000000125',before=getCap(skuA);
++const receive=item=>run('receiveStockLot536('+JSON.stringify(item)+')');
++const item={op,sku:skuA,qty:3,reason:'隔離批次',expiry:''};
++const write=sandbox.Sheets.Spreadsheets.batchUpdate;let phase='before',cacheInvalidated=0;
++sandbox.CacheService.getScriptCache=()=>({remove(){cacheInvalidated++}});
++sandbox.Sheets.Spreadsheets.batchUpdate=function(batch,db){if(db==='stock'&&phase==='before'){phase='after';throw Error('mock failure before atomic commit')}const result=write(batch,db);if(db==='stock'&&phase==='after'){phase='normal';throw Error('mock lost response after atomic commit')}return result};
++assert.throws(()=>receive(item),/before atomic commit/);assert.equal(stockWrites,0);assert.equal(getCap(skuA),before);
++assert.equal(tabs.stock.find(t=>t.name==='官網庫存異動').rows.length,1);
++assert.equal(tabs.stock.find(t=>t.name==='官網庫存操作摘要').rows.length,0);
++assert.throws(()=>receive(item),/lost response/);assert.equal(stockWrites,1);assert.equal(getCap(skuA),before+3);
++assert.equal(cacheInvalidated,0);assert.equal(receive(item),true);assert.equal(stockWrites,1);assert.equal(cacheInvalidated,1);
++assert.throws(()=>receive({...item,qty:4}),/識別碼已使用/);
++`],
++['legacy, orphan digest/event, duplicate event fail closed', `
++const op='00000000-0000-4000-8000-000000000126',before=getCap(skuA);
++const event=()=>tabs.stock.find(t=>t.name==='官網庫存異動'), digest=()=>tabs.stock.find(t=>t.name==='官網庫存操作摘要');
++const receive=item=>run('receiveStockLot536('+JSON.stringify(item)+')');
++const item={op,sku:skuA,qty:1,reason:'隔離批次',expiry:''};
++assert.equal(receive(item),true);assert.equal(stockWrites,1);
++const validDigest=digest().rows.pop(), validEvent=event().rows[1];
++assert.throws(()=>receive(item),/無法核對/); // legacy event without digest
++digest().rows.push(validDigest);event().rows.pop();
++assert.throws(()=>receive(item),/無法核對/); // orphan digest
++event().rows.push(validEvent,validEvent);
++assert.throws(()=>receive(item),/無法核對/); // duplicate event
++event().rows.pop();digest().rows.push(validDigest);
++assert.throws(()=>receive(item),/無法核對/); // duplicate digest
++digest().rows.pop();assert.equal(receive(item),true);
++assert.equal(stockWrites,1);assert.equal(getCap(skuA),before+1);
++`],
++['batch conflict prevents mixed partial writes, expiry edits canonical sort', `
++const op='00000000-0000-4000-8000-000000000127',before=getCap(skuA);
++const revision=()=>run("stockCatalog5344().stocks.find(p=>p.id==='"+skuA+"').revision");
++const adjust=items=>run('stockBatch532('+JSON.stringify(items)+')');
++const item={id:skuA,type:'入庫',qty:1,reason:'隔離進貨',revision:revision(),op};
++assert.equal(adjust([item]),true);
++const pending={id:blank,type:'新增',qty:2,reason:'批次',op:'00000000-0000-4000-8000-000000000128'};
++assert.throws(()=>adjust([pending,{...item,qty:4}]),/識別碼已使用/);
++assert.equal(stockWrites,1);assert.equal(getCap(blank),null);
++const editor=payload=>run('saveStockExpiryEditor536('+JSON.stringify(payload)+')');
++const request={sku:skuA,revision:revision(),op:'00000000-0000-4000-8000-000000000129',changes:[{index:1,expiry:'2026-12-15'},{index:2,expiry:'2026-12-14'}]};
++assert.equal(editor(request),true);
++assert.equal(editor({...request,changes:[{index:2,expiry:'115/12/14'},{index:1,expiry:'2026-12-15'}]}),true);
++assert.throws(()=>editor({...request,changes:[{index:1,expiry:'2026-12-14'}]}),/識別碼已使用/);
++assert.equal(stockWrites,2);
++`],
++['batch same response and failed retry no duplication',`
++const op='00000000-0000-4000-8000-000000000130',before=getCap(skuA);
++const item={id:skuA,type:'出庫',qty:4,reason:'隔離出貨',revision:run("stockCatalog5344().stocks.find(p=>p.id==='"+skuA+"').revision"),op};
++const adjust=items=>run('stockBatch532('+JSON.stringify(items)+')');
++const write=sandbox.Sheets.Spreadsheets.batchUpdate;let mode=1,cacheInvalidated=0;
++sandbox.CacheService.getScriptCache=()=>({remove(){cacheInvalidated++}});
++sandbox.Sheets.Spreadsheets.batchUpdate=function(batch,db){if(db==='stock'&&mode===1){mode=2;throw Error('precommit')}const result=write(batch,db);if(db==='stock'&&mode===2){mode=0;throw Error('postcommit')}return result};
++assert.throws(()=>adjust([item]),/precommit/);assert.equal(stockWrites,0);assert.equal(getCap(skuA),before);
++assert.throws(()=>adjust([item]),/postcommit/);assert.equal(stockWrites,1);assert.equal(getCap(skuA),before-4);
++assert.equal(cacheInvalidated,0);assert.equal(adjust([item]),true);assert.equal(stockWrites,1);assert.equal(getCap(skuA),before-4);assert.equal(cacheInvalidated,1);
++assert.deepEqual(quantities.slice(1,5).map(row=>row[3]),[7,6,0,12]); // FEFO, no second reduction
++`]
++];
++groups.push(['empty digest header can recover, nonempty malformed stops', `
++const op='DEADBE00-0000-4000-8000-000000000131',before=getCap(skuA);
++const item={op,sku:skuA,qty:2,reason:'隔離批次',expiry:''};
++const receive=x=>run('receiveStockLot536('+JSON.stringify(x)+')');
++const tab=book('stock').insertSheet('官網庫存操作摘要');
++const rows=tabs.stock.find(t=>t.name==='官網庫存操作摘要').rows;
++assert.equal(rows.length,0);
++rows.push(['unexpected existing contents']);
++assert.throws(()=>receive(item),/欄位不符/);assert.equal(stockWrites,0);
++assert.deepEqual(rows,[['unexpected existing contents']]);
++rows.pop();assert.equal(receive(item),true);
++assert.equal(rows[0].join('|'),'識別碼|請求摘要');
++assert.equal(rows[1][0],op);assert.equal(getCap(skuA),before+2);assert.equal(stockWrites,1);
++`]);
++groups.push(['mixed case original stored, candidate casefold and baseline exact rollback', `
++const before=getCap(skuA);
++const receive=x=>run('receiveStockLot536('+JSON.stringify(x)+')');
++const first={op:'ABCDEF00-0000-4000-8000-000000000132',sku:skuA,qty:1,reason:'隔離批次',expiry:''};
++assert.equal(receive(first),true);assert.equal(receive({...first,op:first.op.toLowerCase()}),true);
++const revision=()=>run("stockCatalog5344().stocks.find(p=>p.id==='"+skuA+"').revision");
++const batch={op:'ABCDEF00-0000-4000-8000-000000000133',id:skuA,type:'入庫',qty:1,reason:'隔離批次',revision:revision()};
++const adjust=items=>run('stockBatch532('+JSON.stringify(items)+')');
++assert.equal(adjust([batch]),true);assert.equal(adjust([{...batch,op:batch.op.toLowerCase()}]),true);
++const editor={op:'ABCDEF00-0000-4000-8000-000000000134',sku:skuA,revision:revision(),changes:[{index:1,expiry:'2026-12-15'}]};
++assert.equal(run('saveStockExpiryEditor536('+JSON.stringify(editor)+')'),true);
++let cacheInvalidated=0;sandbox.CacheService.getScriptCache=()=>({remove(){cacheInvalidated++}});
++assert.equal(run('saveStockExpiryEditor536('+JSON.stringify({...editor,op:editor.op.toLowerCase()})+')'),true);assert.equal(cacheInvalidated,1);
++const event=tabs.stock.find(t=>t.name==='官網庫存異動'),digest=tabs.stock.find(t=>t.name==='官網庫存操作摘要');
++assert.deepEqual(event.rows.slice(1).map(x=>x[0]),[first.op,batch.op,editor.op]);
++assert.deepEqual(digest.rows.slice(1).map(x=>x[0]),[first.op,batch.op,editor.op]);
++const after=getCap(skuA);assert.equal(stockWrites,3);
++if(baseline){
++  const old=vm.createContext({...sandbox});vm.runInContext(baseline+'\\nlistProductsRaw534_=()=>adminRows;',old);
++  assert.equal(vm.runInContext('receiveStockLot536('+JSON.stringify(first)+')',old),true);
++  assert.equal(vm.runInContext('stockBatch532('+JSON.stringify([batch])+')',old),true);
++  assert.equal(vm.runInContext('saveStockExpiryEditor536('+JSON.stringify(editor)+')',old),true);
++  assert.equal(stockWrites,3);assert.equal(getCap(skuA),after);
++  console.log('PASS exact V539.17 baseline rollback: all three uppercase original retries committed no writes');
++}
++`]);
++let count=0;
++for(const [name,test] of groups){
++  const patchedSetup=setup;
++  vm.runInNewContext(patchedSetup+test,{require:customRequire,console,Buffer,crypto,baseline});count++;console.log('PASS',name);
++}
++console.log('groups',count);

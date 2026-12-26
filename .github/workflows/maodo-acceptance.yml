@@ -1,0 +1,102 @@
+name: MaoDo isolated candidate measurement
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+permissions:
+  contents: read
+concurrency:
+  group: maodo-candidate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  isolated-acceptance:
+    name: Candidate patches and browser measurement (no live services)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+      PR_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+      PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+      PR_IS_DRAFT: ${{ github.event.pull_request.draft }}
+    steps:
+      - name: Scope guard - isolated same-repository draft candidate only
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = pull_request
+          test "$GITHUB_REPOSITORY" = maodocity/MaoDo
+          test "$PR_HEAD_REPOSITORY" = "$GITHUB_REPOSITORY"
+          test "$PR_HEAD_REF" = pilot/release-perf-inventory-20261226
+          test "$PR_IS_DRAFT" = true
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24.24.0"
+          package-manager-cache: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - name: Verify baseline and exact public candidate patches, apply only in disposable runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          test "$(git hash-object catalog.js)" = 8d5dfc61ab821e89e038a1b7f010be92691e49b3
+          test "$(git hash-object catalog.css)" = 14416f28b816a4b7eda2757813d35bdd4bf3d651
+          test "$(git hash-object index.html)" = c8624ff66cd7655451d0a3a669cec465b869f124
+          test "$(git hash-object tools/orders/Admin.html)" = bdc294478b47a1999c6bc78a68db983499bf2a52
+          test "$(git hash-object tools/orders/Code.gs)" = 7c2aa766edbe2e46884bc2a0ae80df55dd2cb19c
+          test "$(git hash-object tools/orders/tests/check-v536.cjs)" = 81cf7a791664d15b365a159e6ec39c6e3faf8c0e
+          sha256sum -c <<'EOF'
+          467311f302494751e36e23e22339b9538553545b13e46b244d10c0a204030309  tools/ci/stock-op-idempotency-v2.patch
+          dae72687a789056a03720dacc604df9310805e353261b001db7ba4baff5a5d91  tools/ci/maodo-native-perf.patch
+          8e1b096f269fbb115058ee48101752ce9597540734932a52ec0b5166549cfa86  tools/ci/browser-perf.py
+          c0b7be7852c8d0617e5aa1eca7240e8e478c207f726e6aeeb0618b5796551f02  tools/ci/native-perf.test.cjs
+          EOF
+          mkdir -p "$RUNNER_TEMP/maodo-baseline"
+          cp --parents catalog.js catalog.css index.html tools/orders/Admin.html tools/orders/Code.gs tools/orders/tests/check-v536.cjs "$RUNNER_TEMP/maodo-baseline/"
+          git apply --check tools/ci/stock-op-idempotency-v2.patch
+          git apply --check tools/ci/maodo-native-perf.patch
+          git apply tools/ci/stock-op-idempotency-v2.patch
+          git apply tools/ci/maodo-native-perf.patch
+          test "$(git hash-object catalog.js)" = ec98f940c7b5da659d24616b02c47ddad8a9f075
+          test "$(git hash-object tools/orders/Admin.html)" = e9aef169fa2e8348848ea94bd2ed7de50b53b34c
+          test "$(git hash-object tools/orders/Code.gs)" = 6cff0bb441cb8352d210b3ef4b218ea852f1c839
+          test "$(git hash-object tools/orders/tests/check-v536.cjs)" = 08cfb70c327404ad208119f71caa9d3b0ee10661
+          test "$(git hash-object tools/orders/tests/check-stock-op-idempotency.cjs)" = 4311af4d4f1e62e0880020485413aaaea5fc0a6d
+          git diff --stat
+      - name: Offline actual-source inventory and performance regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --check catalog.js
+          node --check < tools/orders/Code.gs
+          node tools/orders/tests/check-v536.cjs
+          MAODO_BASELINE_CODE="$RUNNER_TEMP/maodo-baseline/tools/orders/Code.gs" node tools/orders/tests/check-stock-op-idempotency.cjs
+          node tools/ci/native-perf.test.cjs "$RUNNER_TEMP/maodo-baseline" "$PWD"
+      - name: Retain only measured storefront optimization; leave production admin UI byte-identical
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp "$RUNNER_TEMP/maodo-baseline/tools/orders/Admin.html" tools/orders/Admin.html
+          test "$(git hash-object tools/orders/Admin.html)" = bdc294478b47a1999c6bc78a68db983499bf2a52
+          test "$(git hash-object catalog.js)" = ec98f940c7b5da659d24616b02c47ddad8a9f075
+          test "$(git hash-object tools/orders/Code.gs)" = 6cff0bb441cb8352d210b3ef4b218ea852f1c839
+          node tools/orders/tests/check-v536.cjs
+          MAODO_BASELINE_CODE="$RUNNER_TEMP/maodo-baseline/tools/orders/Code.gs" node tools/orders/tests/check-stock-op-idempotency.cjs
+      - name: Install pinned official Playwright dependency
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install playwright==1.65.2
+          python -m playwright install --with-deps chromium
+      - name: Validate fail-closed mock routing
+        run: python -m unittest discover -s tools/ci -p test_maodo_acceptance.py -v
+      - name: Run patched actual source browser smoke against synthetic mocks
+        run: python tools/ci/maodo_acceptance.py
+      - name: Measure baseline versus candidate on desktop and mobile with 877 synthetic SKUs
+        run: python tools/ci/browser-perf.py --baseline "$RUNNER_TEMP/maodo-baseline" --candidate "$PWD" --gate-root "$PWD" --trials 10 --devices desktop,mobile --cpu-rate 2
