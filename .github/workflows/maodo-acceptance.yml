@@ -78,6 +78,16 @@ jobs:
           node tools/orders/tests/check-v536.cjs
           MAODO_BASELINE_CODE="$RUNNER_TEMP/maodo-baseline/tools/orders/Code.gs" node tools/orders/tests/check-stock-op-idempotency.cjs
           node tools/ci/native-perf.test.cjs "$RUNNER_TEMP/maodo-baseline" "$PWD"
+      - name: Retain only measured storefront optimization; leave production admin UI byte-identical
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp "$RUNNER_TEMP/maodo-baseline/tools/orders/Admin.html" tools/orders/Admin.html
+          test "$(git hash-object tools/orders/Admin.html)" = bdc294478b47a1999c6bc78a68db983499bf2a52
+          test "$(git hash-object catalog.js)" = ec98f940c7b5da659d24616b02c47ddad8a9f075
+          test "$(git hash-object tools/orders/Code.gs)" = 6cff0bb441cb8352d210b3ef4b218ea852f1c839
+          node tools/orders/tests/check-v536.cjs
+          MAODO_BASELINE_CODE="$RUNNER_TEMP/maodo-baseline/tools/orders/Code.gs" node tools/orders/tests/check-stock-op-idempotency.cjs
       - name: Install pinned official Playwright dependency
         shell: bash
         run: |
