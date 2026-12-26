@@ -1,0 +1,57 @@
+name: MaoDo isolated acceptance
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+permissions:
+  contents: read
+concurrency:
+  group: maodo-acceptance-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  isolated-acceptance:
+    name: MaoDo isolated acceptance (no live services)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+      PR_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+    steps:
+      - name: Scope guard — same-repository PR only
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = pull_request
+          test "$GITHUB_REPOSITORY" = maodocity/MaoDo
+          test "$PR_HEAD_REPOSITORY" = "$GITHUB_REPOSITORY"
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24.24.0"
+          package-manager-cache: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - name: Source revision and offline backend regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          node --check catalog.js
+          node --check < tools/orders/Code.gs
+          node --check tools/orders/tests/check-v536.cjs
+          node tools/orders/tests/check-v536.cjs
+      - name: Install pinned official Playwright dependency
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install playwright==1.65.2
+          python -m playwright install --with-deps chromium
+      - name: Validate fail-closed mock routing
+        run: python -m unittest discover -s tools/ci -p test_maodo_acceptance.py -v
+      - name: Run actual source browser smoke against synthetic mocks
+        run: python tools/ci/maodo_acceptance.py
